@@ -96,6 +96,13 @@ export default function LoginPage() {
           >
             {loading ? 'ログイン中...' : 'ログイン'}
           </button>
+          <button
+            type="button"
+            className={`${styles.button} ${styles.signup}`}
+            onClick={() => router.push('/signup')}
+          >
+            新規登録
+          </button>
         </form>
       </div>
     </div>
