@@ -1,0 +1,148 @@
+'use client';
+
+import { useState, FormEvent } from 'react';
+import { useRouter } from 'next/navigation';
+import styles from './signup.module.css';
+
+export default function SignupPage() {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [loading, setLoading] = useState(false);
+  const router = useRouter();
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+    setLoading(true);
+
+    // Validate passwords match
+    if (password !== confirmPassword) {
+      setError('パスワードが一致しません\nもう一度確認してください');
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const response = await fetch('/api/auth/signup', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ username, password }),
+      });
+
+      const data = await response.json();
+
+      if (response.ok) {
+        setSuccess(data.message);
+        setUsername('');
+        setPassword('');
+        setConfirmPassword('');
+      } else {
+        setError(data.error || '登録に失敗しました');
+      }
+    } catch (err) {
+      setError('ネットワークエラーが発生しました');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className={styles.container}>
+      <div className={styles.loginBox}>
+        <h1 className={styles.title}>アカウントを作成</h1>
+        <p className={styles.description}>
+          チュートリアルにアクセスするためのアカウントを作成する
+        </p>
+
+        {error && (
+          <div className={styles.error}>
+            {error}
+          </div>
+        )}
+
+        {success && (
+          <div className={styles.success}>
+            {success}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className={styles.form}>
+          <div className={styles.formGroup}>
+            <label htmlFor="username" className={styles.label}>
+              ユーザー名
+            </label>
+            <input
+              type="text"
+              id="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              className={styles.input}
+              required
+              autoComplete="username"
+              disabled={loading || !!success}
+              minLength={3}
+              maxLength={50}
+            />
+          </div>
+
+          <div className={styles.formGroup}>
+            <label htmlFor="password" className={styles.label}>
+              パスワード
+            </label>
+            <input
+              type="password"
+              id="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className={styles.input}
+              required
+              autoComplete="new-password"
+              disabled={loading || !!success}
+              minLength={6}
+            />
+          </div>
+
+          <div className={styles.formGroup}>
+            <label htmlFor="confirmPassword" className={styles.label}>
+              パスワード（確認）
+            </label>
+            <input
+              type="password"
+              id="confirmPassword"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className={styles.input}
+              required
+              autoComplete="new-password"
+              disabled={loading || !!success}
+              minLength={6}
+            />
+          </div>
+
+          <button
+            type="submit"
+            className={styles.button}
+            disabled={loading || !!success}
+          >
+            {loading ? 'アカウントを登録中...' : 'サインアップ'}
+          </button>
+
+          <button
+            type="button"
+            className={`${styles.button} ${styles.secondary}`}
+            onClick={() => router.push('/login')}
+          >
+            ログインページへ戻る
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
