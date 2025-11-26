@@ -31,7 +31,7 @@ export default function LoginPage() {
 
       if (response.ok) {
         // Redirect to tutorial page on success
-        router.push('/committee-info');
+        window.location.href = '/committee-info';
       } else {
         setError(data.error || 'ログインに失敗しました');
       }
@@ -45,7 +45,7 @@ export default function LoginPage() {
   return (
     <div className={styles.container}>
       <div className={styles.loginBox}>
-        <h1 className={styles.title}>チュートリアルログイン</h1>
+        <h1 className={styles.title}>チュートリアル<br />ログイン</h1>
         <p className={styles.description}>
           チュートリアルにアクセスするにはログインが必要です
         </p>
@@ -95,6 +95,13 @@ export default function LoginPage() {
             disabled={loading}
           >
             {loading ? 'ログイン中...' : 'ログイン'}
+          </button>
+          <button
+            type="button"
+            className={`${styles.button} ${styles.signup}`}
+            onClick={() => router.push('/signup')}
+          >
+            新規登録
           </button>
         </form>
       </div>
