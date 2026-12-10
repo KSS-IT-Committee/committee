@@ -1,8 +1,18 @@
+import path from "node:path";
+
 import type { NextConfig } from "next";
 
 import { MAINTAINERS } from "./lib/maintainers";
 
+const MONOREPO_ROOT = path.join(__dirname, "..", "..");
+
 const nextConfig: NextConfig = {
+  // Monorepo: let Next trace / bundle files outside this app (the shared
+  // library in packages/ and the hoisted root node_modules). The standalone
+  // output then mirrors the repo layout: .next/standalone/apps/<app>/server.js.
+  outputFileTracingRoot: MONOREPO_ROOT,
+  turbopack: { root: MONOREPO_ROOT },
+  transpilePackages: ["@kss/shared"],
   images: {
     // Pinned to the maintainer avatars rendered on /requests. A wildcard such
     // as "/*.png" would let anyone make /_next/image fetch and transcode any

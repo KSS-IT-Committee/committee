@@ -47,9 +47,7 @@ export default function RequestPage() {
         <p className={styles.description}>
           <Link
             className={styles.link}
-            href={
-              "https://github.com/KSS-IT-Committee/2026-sousakuten-equipment-management/issues/new"
-            }
+            href={"https://github.com/KSS-IT-Committee/2026-web/issues/new"}
           >
             このページのリポジトリ
           </Link>

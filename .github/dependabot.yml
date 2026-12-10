@@ -1,0 +1,24 @@
+# Dependabot only handles GitHub Actions. npm packages and Docker base images
+# are updated by Renovate (renovate.json) — keep the two from opening
+# duplicate PRs for the same dependency.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      timezone: "Asia/Tokyo"
+    labels:
+      - "dependencies"
+      - "github-actions"
+    commit-message:
+      prefix: "ci"
+    # Every workflow pins actions to a full commit SHA (with the tag as a
+    # trailing comment) so a moved tag can't change what CI runs. Dependabot
+    # rewrites both together; grouping keeps each week's bumps in one PR whose
+    # diff is just "old SHA -> new SHA" per action.
+    groups:
+      github-actions:
+        patterns:
+          - "*"

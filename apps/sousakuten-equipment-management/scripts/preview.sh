@@ -9,6 +9,10 @@ remote_url=$(git -C "$REPO_DIR" remote get-url origin)
 slug=${remote_url#*github.com[:/]}
 slug=${slug%.git}
 slug=$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]')
+# Monorepo: each app publishes its own image under <repo>/<app>/preview.
+APP="$(basename "$REPO_DIR")"
+MONOREPO_ROOT="$(cd "$REPO_DIR/../.." && pwd)"
+slug="${slug}/${APP}"
 
 export IMAGE_SLUG="$slug"
 
@@ -22,8 +26,8 @@ else
   # No tag: build the image from the current working tree (local preview).
   TAG="local"
   IMAGE="ghcr.io/${slug}/preview:${TAG}"
-  echo "Building ${IMAGE} from ${REPO_DIR}"
-  docker build -t "$IMAGE" "$REPO_DIR"
+  echo "Building ${IMAGE} from ${MONOREPO_ROOT} (APP=${APP})"
+  docker build --build-arg APP="$APP" -t "$IMAGE" "$MONOREPO_ROOT"
 fi
 
 export TAG

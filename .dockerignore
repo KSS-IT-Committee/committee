@@ -1,0 +1,21 @@
+# Build context is the repo root (see Dockerfile). Keep it small and never
+# ship secrets or local build output.
+.git
+.github
+**/node_modules
+**/.next
+**/out
+**/coverage
+**/npm-debug.log*
+**/.env*
+**/.vscode
+**/.idea
+**/.claude
+**/*.tsbuildinfo
+*.md
+apps/*/*.md
+apps/*/docs
+Dockerfile
+apps/*/Dockerfile*
+**/docker-compose*.yml
+**/compose.yaml

@@ -13,8 +13,7 @@ type Entry = {
   commit: string | null;
 };
 
-const COMMIT_URL_BASE =
-  "https://github.com/KSS-IT-Committee/2026-sousakuten-equipment-management/commit/";
+const COMMIT_URL_BASE = "https://github.com/KSS-IT-Committee/2026-web/commit/";
 
 export const metadata: Metadata = {
   title: "Changelog | 創作展　貸出備品管理サイト",

@@ -1,0 +1,19 @@
+{
+  "name": "@kss/shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Code shared by every app in the 2026-web monorepo.",
+  "type": "module",
+  "exports": {
+    "./session-cookie": "./src/session-cookie.ts",
+    "./user-category": "./src/user-category.ts"
+  },
+  "bin": {
+    "kss-build-changelog": "./bin/build-changelog.mjs"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  }
+}

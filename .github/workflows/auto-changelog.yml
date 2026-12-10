@@ -1,0 +1,130 @@
+name: Auto Changelog
+
+# PR が触ったアプリごとに apps/<app>/content/changelog/web-pr-NNNN.json を
+# 追加する。どのアプリが対象かは CI と同じ scripts/affected-apps.mjs で決める
+# (packages/ やルートの lockfile を触った PR は全アプリが対象)。
+# どのアプリも触らない PR (.github だけの変更など) はエントリを作らない。
+#
+# ファイル名の web-pr- 接頭辞: 統合前の各リポジトリから取り込んだ
+# NNNN-changelog.json と PR 番号が衝突しないようにするため。
+
+on:
+  pull_request_target:
+    # synchronize: dependabot / renovate の recreate (force-push) などで
+    # エントリが消えたら再追加する。既にエントリがあれば何もしないためループしない
+    types: [opened, synchronize]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+# 同一 PR で opened と synchronize が同時に走って push が衝突しないよう直列化
+concurrency:
+  group: auto-changelog-${{ github.event.pull_request.number }}
+
+jobs:
+  create-file:
+    # fork からの PR は対象外: pull_request_target は secrets と書き込み権限を
+    # 持つため、fork のコードを扱ってはいけない
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+
+    steps:
+      # スクリプト類は PR ではなく main 側のものを使う
+      - name: Checkout base (scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      - name: Checkout PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Find affected apps
+        id: affected
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files.txt"
+          # apps/ の一覧は PR 側を見る (PR で新しく追加されたアプリも拾う)
+          cp base/scripts/affected-apps.mjs head/scripts/.affected-apps.base.mjs
+          apps=$(node head/scripts/.affected-apps.base.mjs --files "$RUNNER_TEMP/files.txt" | jq -c '.apps')
+          rm head/scripts/.affected-apps.base.mjs
+          echo "apps=$apps" >> "$GITHUB_OUTPUT"
+          echo "affected: $apps"
+
+      - name: Write log
+        if: steps.affected.outputs.apps != '[]'
+        working-directory: head
+        env:
+          APPS: ${{ steps.affected.outputs.apps }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [[ "$BRANCH" == dependabot/github_actions/* ]]; then
+            DESCRIPTION="Actionのバージョンを上げました。これによるページの変更はありません。"
+          elif [[ "$BRANCH" == dependabot/npm_and_yarn/* || "$BRANCH" == renovate/* ]]; then
+            DESCRIPTION="パッケージのバージョンを上げました。これによるページの変更はありません。"
+          else
+            DESCRIPTION="TODO"
+          fi
+
+          written=()
+          for app in $(jq -r '.[]' <<< "$APPS"); do
+            dir="apps/$app/content/changelog"
+            file="$dir/web-pr-$(printf "%04d" "$PR_NUMBER").json"
+            # 既にエントリがあれば上書きしない (手動で記入した説明を守る)
+            [ -f "$file" ] && continue
+            mkdir -p "$dir"
+            jq -n \
+              --arg title "$TITLE" \
+              --arg description "$DESCRIPTION" \
+              --arg author "@$AUTHOR" \
+              '{ title: $title, description: $description, credits: [$author] }' > "$file"
+            written+=("$file")
+          done
+
+          if [ "${#written[@]}" -gt 0 ]; then
+            # jq の整形は Prettier と一致しないため、マージ後 main の
+            # format:check が落ちないよう base と同じ版の Prettier で整形する
+            version=$(node -p 'require("../base/package.json").devDependencies.prettier')
+            npx --yes "prettier@${version}" --config ../base/.prettierrc --write "${written[@]}"
+          fi
+
+      - name: Commit
+        if: steps.affected.outputs.apps != '[]'
+        working-directory: head
+        env:
+          # GITHUB_TOKEN の push は workflow をトリガーせず、追加コミットが
+          # CI 未検証のままマージされてしまうため PAT で push する
+          GH_TOKEN: ${{ secrets.ROTARYMARS_PR_ACTION_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add apps/*/content/changelog
+
+          git diff --cached --quiet && exit 0
+
+          git commit -m "Add changelog for PR #$PR_NUMBER"
+
+          git remote set-url origin \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          git push origin "HEAD:refs/heads/$BRANCH"

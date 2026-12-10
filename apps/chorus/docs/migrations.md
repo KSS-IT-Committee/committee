@@ -10,15 +10,15 @@ VPS に Ansible の `chorus` DB 設定が適用済みであることを確認し
 
 ## VPS での実行
 
-GitHub Actions が作成した `ghcr.io/kss-it-committee/2026-chorus/migrator` イメージを使います。初回は GHCR のパッケージを公開するか、VPS に読み取り権限を設定してください。以下の `sha-XXXXXXX` は適用したいコミットの短縮 SHA に置き換えます。PR の未マージ変更を適用する場合は、その PR のイメージと適用先を確認してください。
+GitHub Actions が作成した `ghcr.io/kss-it-committee/2026-web/chorus/migrator` イメージを使います。初回は GHCR のパッケージを公開するか、VPS に読み取り権限を設定してください。以下の `sha-XXXXXXX` は適用したいコミットの短縮 SHA に置き換えます。PR の未マージ変更を適用する場合は、その PR のイメージと適用先を確認してください。
 
 ```sh
-sudo docker pull ghcr.io/kss-it-committee/2026-chorus/migrator:sha-XXXXXXX
+sudo docker pull ghcr.io/kss-it-committee/2026-web/chorus/migrator:sha-XXXXXXX
 sudo sh -c '
   . /var/lib/server/state/postgres.env
   export DATABASE_URL="$CHORUS_DATABASE_URL"
   docker run --rm --network web -e DATABASE_URL \
-    ghcr.io/kss-it-committee/2026-chorus/migrator:sha-XXXXXXX
+    ghcr.io/kss-it-committee/2026-web/chorus/migrator:sha-XXXXXXX
 '
 ```
 

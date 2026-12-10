@@ -15,8 +15,7 @@ type Entry = {
   commit: string | null;
 };
 
-const COMMIT_URL_BASE =
-  "https://github.com/KSS-IT-Committee/2026-sousakuten-top/commit/";
+const COMMIT_URL_BASE = "https://github.com/KSS-IT-Committee/2026-web/commit/";
 
 export const metadata: Metadata = pageMetadata({
   title: "更新履歴",

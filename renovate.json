@@ -1,0 +1,67 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Renovate owns npm + Docker base images for the whole monorepo; GitHub Actions are left to Dependabot (.github/dependabot.yml).",
+  "extends": ["config:recommended", "docker:pinDigests"],
+  "timezone": "Asia/Tokyo",
+  "schedule": ["before 9am on monday"],
+  "enabledManagers": ["npm", "dockerfile"],
+  "rangeStrategy": "bump",
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 0,
+  "labels": ["dependencies"],
+  "gitIgnoredAuthors": [
+    "41898282+github-actions[bot]@users.noreply.github.com"
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 9am on the first day of the month"]
+  },
+  "packageRules": [
+    {
+      "description": "One weekly PR for every non-major npm update across all apps and the shared library (one root lockfile, so they land together).",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "groupName": "npm non-major",
+      "groupSlug": "npm-non-major"
+    },
+    {
+      "description": "Next.js and its companion packages must move in lockstep (same version everywhere), majors included.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["next", "@next/*", "eslint-config-next"],
+      "groupName": "Next.js",
+      "groupSlug": "nextjs"
+    },
+    {
+      "description": "React and react-dom are pinned to the same exact version in every app.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": [
+        "react",
+        "react-dom",
+        "@types/react",
+        "@types/react-dom"
+      ],
+      "groupName": "React",
+      "groupSlug": "react"
+    },
+    {
+      "description": "vitest and @vitest/* peer-depend on the exact same version.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["vitest", "@vitest/*"],
+      "groupName": "vitest",
+      "groupSlug": "vitest"
+    },
+    {
+      "description": "Docker base images (node digest bumps) in every Dockerfile in one PR.",
+      "matchManagers": ["dockerfile"],
+      "groupName": "Docker base images",
+      "groupSlug": "docker-base-images"
+    },
+    {
+      "description": "Stay on the Node 24 Active LTS line: take minor/patch/digest updates, but do NOT auto-bump to a newer major (25/26). Bump this deliberately when 24 leaves LTS.",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["node"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    }
+  ]
+}

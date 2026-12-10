@@ -1,23 +1,29 @@
-# Mirrors 2026-server-ansible/roles/apps/templates/Dockerfile.nextjs.j2 (same
-# layout as the other 2026 Next.js apps) so the GHCR `preview` image built by
-# .github/workflows/preview-image.yml behaves like the production VPS runtime.
+# 2026-chorus production image. Same layout as the shared root Dockerfile,
+# plus the files scripts/create-member.mjs needs at runtime. Build from the
+# REPO ROOT:
+#
+#   docker build -f apps/chorus/Dockerfile -t chorus .
+
+FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS manifests
+WORKDIR /repo
+COPY . .
+RUN mkdir /out && find . -path ./node_modules -prune -o \
+      \( -name package.json -o -name package-lock.json -o -path "./packages/*/bin/*" \) \
+      -type f -not -path "*/node_modules/*" -print \
+    | while read -r f; do mkdir -p "/out/$(dirname "$f")" && cp "$f" "/out/$f"; done
 
 FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS deps
-WORKDIR /app
+WORKDIR /repo
 RUN apk add --no-cache libc6-compat
-COPY package.json package-lock.json* ./
-RUN if [ -f package-lock.json ]; then \
-      npm ci --no-audit --no-fund; \
-    else \
-      npm install --no-audit --no-fund; \
-    fi
+COPY --from=manifests /out/ ./
+RUN npm ci --no-audit --no-fund
 
 FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS builder
-WORKDIR /app
+WORKDIR /repo
 ENV NEXT_TELEMETRY_DISABLED=1
-COPY --from=deps /app/node_modules ./node_modules
+COPY --from=deps /repo/ ./
 COPY . .
-RUN npm run build
+RUN npm run build --workspace apps/chorus
 
 FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS runner
 WORKDIR /app
@@ -33,21 +39,25 @@ ENV UPLOADS_DIR=/app/files
 RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs
 
-# `output: standalone` (next.config.ts) emits a self-contained server with only
-# the traced runtime deps plus a minimal server.js (replaces `next start`). The
-# trace does NOT include public/ or .next/static, so copy those in by hand.
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
-COPY --from=builder --chown=nextjs:nodejs /app/public ./public
-COPY --from=builder --chown=nextjs:nodejs /app/scripts/create-member.mjs ./scripts/create-member.mjs
-COPY --from=builder --chown=nextjs:nodejs /app/src/db/schema.ts ./src/db/schema.ts
-COPY --from=builder --chown=nextjs:nodejs /app/src/lib/password.ts /app/src/lib/account-validation.ts ./src/lib/
-COPY --from=deps --chown=nextjs:nodejs /app/node_modules/postgres ./node_modules/postgres
-COPY --from=deps --chown=nextjs:nodejs /app/node_modules/drizzle-orm ./node_modules/drizzle-orm
+# `output: standalone` + outputFileTracingRoot emits a self-contained server
+# laid out like the repo (node_modules/ at the top, the app under
+# apps/chorus/). The trace does NOT include public/ or .next/static, so copy
+# those in by hand, plus what scripts/create-member.mjs imports.
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/.next/static ./apps/chorus/.next/static
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/public ./apps/chorus/public
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/scripts/create-member.mjs ./apps/chorus/scripts/create-member.mjs
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/src/db/schema.ts ./apps/chorus/src/db/schema.ts
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/src/lib/password.ts /repo/apps/chorus/src/lib/account-validation.ts ./apps/chorus/src/lib/
+COPY --from=deps --chown=nextjs:nodejs /repo/node_modules/postgres ./node_modules/postgres
+COPY --from=deps --chown=nextjs:nodejs /repo/node_modules/drizzle-orm ./node_modules/drizzle-orm
 # Create the files dir owned by the app user so the image is also writable when
 # run without the bind mount.
 RUN mkdir -p /app/files && chown nextjs:nodejs /app/files
 
+# Start in the app dir so `docker exec <c> node scripts/create-member.mjs`
+# works exactly as before.
+WORKDIR /app/apps/chorus
 USER nextjs
 EXPOSE 3000
 

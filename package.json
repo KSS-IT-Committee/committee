@@ -1,0 +1,43 @@
+{
+  "name": "2026-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "KSS-IT-Committee 2026 web apps (monorepo)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "format:check": "npm run format:check --workspaces --if-present",
+    "format": "npm run format --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "changelog": "npm run changelog --workspaces --if-present",
+    "affected": "node scripts/affected-apps.mjs",
+    "format:root": "prettier --check \"*.{json,md}\" .github scripts"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^26",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitest/coverage-v8": "^5.0.5",
+    "dotenv-cli": "^11.0.0",
+    "drizzle-kit": "^0.31.11",
+    "eslint": "^10",
+    "eslint-config-next": "~16.4.6",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-simple-import-sort": "^14.0.0",
+    "eslint-plugin-unused-imports": "^4.0.0",
+    "prettier": "^3.10.1",
+    "tailwindcss": "^4",
+    "typescript": "^6",
+    "vitest": "^5.0.1"
+  },
+  "overrides": {
+    "sharp": "^0.35.0",
+    "postcss": "^8.5.10"
+  }
+}
