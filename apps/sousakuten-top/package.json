@@ -1,0 +1,43 @@
+{
+  "name": "2026-sousakuten-top",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "changelog": "node scripts/build-changelog.mjs",
+    "predev": "npm run changelog",
+    "dev": "next dev",
+    "prebuild": "npm run changelog",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "fix": "npm run lint:fix && npm run format"
+  },
+  "dependencies": {
+    "@next/third-parties": "^16.4.3",
+    "drizzle-orm": "^0.45.2",
+    "next": "^16.4.3",
+    "postgres": "^3.4.9",
+    "qrcode-generator": "^2.0.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^26",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "dotenv-cli": "^11.0.0",
+    "drizzle-kit": "^0.31.10",
+    "eslint": "^9",
+    "eslint-config-next": "16.3.4",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-simple-import-sort": "^14.0.0",
+    "eslint-plugin-unused-imports": "^4.0.0",
+    "prettier": "^3.9.10",
+    "tailwindcss": "^4",
+    "typescript": "^6"
+  }
+}
