@@ -1,0 +1,262 @@
+.overlay {
+  position: fixed;
+  display: flex;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  z-index: 100;
+  align-items: center;
+  justify-content: center;
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-bottom: 10px;
+}
+
+:global(.dark) .details h2 {
+  color: #eee;
+}
+
+:global(.dark) .confirmationPopup h2 {
+  color: #eee;
+}
+
+.inputarea {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.label {
+  margin-top: 10px;
+}
+
+.inputareas {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+
+.popup {
+  background-color: white;
+  border-radius: 15px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+  padding: 32px;
+  max-width: 500px;
+  width: 100%;
+  max-height: 85vh;
+  overflow-y: auto;
+  position: relative;
+  animation: slide-in 0.3s ease-out;
+  overflow: auto;
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none;
+}
+
+:global(.dark) .popup {
+  background-color: #1a1a1a;
+  color: #fff;
+}
+
+.popup::-webkit-scrollbar {
+  display: none; /* Chrome, Safari, Opera */
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(-20px);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.button {
+  padding: 14px 20px;
+  margin: 5px;
+  background-color: #dc3535;
+  color: white;
+  cursor: pointer;
+  border: solid;
+  border-radius: 16px;
+  font-size: 14px;
+  border-width: 0px;
+  box-shadow: 0 2px 4px rgba(50, 40, 237, 0.2);
+  transition: all 0.2s ease;
+}
+
+:global(.dark) .button {
+  background-color: #543232;
+  color: white;
+}
+
+.button:hover {
+  background-color: #af2929;
+}
+
+:global(.dark) .button:hover {
+  background-color: #5a1f1f;
+}
+
+.closeButton {
+  padding: 14px 20px;
+  margin: 5px;
+  margin-top: 20px;
+  background-color: #696969;
+  color: white;
+  cursor: pointer;
+  border: solid;
+  border-radius: 14px;
+  font-size: 14px;
+  border-width: 0px;
+  box-shadow: 0 2px 4px rgba(50, 40, 237, 0.2);
+  transition: all 0.2s ease;
+}
+
+.closeButton:hover {
+  background-color: #414141;
+}
+
+.select {
+  padding: 5px 15px;
+  border: 1px solid #ddd;
+  border-radius: 7px;
+  font-size: 14px;
+  background-color: white;
+  cursor: pointer;
+  transition: border-color 0.2s;
+}
+
+:global(.dark) .select,
+:global(.dark) .numberselect {
+  background-color: #1a1a1a;
+  color: #fff;
+  border-color: #333;
+}
+
+.numberselect {
+  padding: 10px 15px;
+  border: 1px solid #ddd;
+  border-radius: 7px;
+  font-size: 14px;
+  background-color: white;
+  cursor: text;
+  transition: border-color 0.2s;
+}
+
+.addButton {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 14px 20px;
+  margin: 5px;
+  background-color: #dc3535;
+  color: white;
+  cursor: pointer;
+  border: solid;
+  border-radius: 14px;
+  font-size: 14px;
+  border-width: 0px;
+  box-shadow: 0 2px 4px rgba(50, 40, 237, 0.2);
+  transition: all 0.2s ease;
+}
+
+.addButton:disabled,
+.addButton[disabled] {
+  background-color: #2c2c2c;
+  border-color: #2c2c2c;
+  cursor: not-allowed;
+  color: #999;
+  box-shadow: none;
+  opacity: 1;
+}
+
+.addButton:hover:not(:disabled) {
+  background-color: #af2929;
+}
+.textInput {
+  margin: 10px 0px;
+  font-size: 14px;
+  line-height: 1.5;
+  outline: none;
+  padding: 3px;
+  width: 100%;
+  height: 100px;
+  min-height: 100px;
+  max-height: 300px;
+  border: 1px solid #ddd;
+  border-radius: 12px;
+  resize: vertical;
+}
+
+.confirmButton {
+  padding: 14px 20px;
+  margin: 5px;
+  background-color: #dc3535;
+  color: white;
+  cursor: pointer;
+  border: solid;
+  border-radius: 16px;
+  font-size: 14px;
+  border-width: 0px;
+  box-shadow: 0 2px 4px rgba(50, 40, 237, 0.2);
+  transition: all 0.2s ease;
+}
+
+.confirmButton:hover {
+  background-color: #af2929;
+}
+
+.confirmationOverlay {
+  position: fixed;
+  display: flex;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.7);
+  z-index: 1000;
+  align-items: center;
+  justify-content: center;
+}
+
+.confirmationPopup {
+  background-color: white;
+  border-radius: 12px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+  padding: 32px;
+  max-width: 500px;
+  width: 100%;
+  max-height: 85vh;
+  overflow-y: auto;
+  position: relative;
+  animation: slide-in 0.3s ease-out;
+}
+
+:global(.dark) .confirmationPopup {
+  background-color: #1a1a1a;
+  color: #fff;
+}
+
+.cancelButton {
+  padding: 14px 20px;
+  margin: 5px;
+  margin-top: 20px;
+  background-color: #696969;
+  color: white;
+  cursor: pointer;
+  border: solid;
+  border-radius: 16px;
+  font-size: 14px;
+  border-width: 0px;
+  box-shadow: 0 2px 4px rgba(50, 40, 237, 0.2);
+  transition: all 0.2s ease;
+}
+
+.cancelButton:hover {
+  background-color: #414141;
+}

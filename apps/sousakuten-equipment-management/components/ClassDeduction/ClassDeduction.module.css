@@ -1,0 +1,163 @@
+.deduction {
+  display: grid;
+  grid-template-rows: 1fr;
+  grid-template-columns: 0.5fr 0.3fr 1fr 1fr 5fr;
+  justify-items: center;
+  padding: 13px 0;
+  transition: all 0.45s ease;
+  border-radius: 13px;
+}
+
+.deduction:hover {
+  background-color: #f5f5f5;
+}
+
+:global(.dark) .deduction:hover {
+  background-color: #2a2a2a;
+}
+
+.deductionContainer {
+  margin-left: 10px;
+  display: block;
+  background-color: white;
+  margin: 7px 0px;
+  border: solid #e0e0e0 1px;
+  border-radius: 13px;
+}
+
+.sum {
+  margin-left: 10px;
+  display: flex;
+  background-color: #f5f5f5;
+  margin: 30px 0px;
+  border: solid #e0e0e0 1px;
+  border-radius: 13px;
+  height: 50px;
+  justify-content: center; /* 水平方向の中央寄せ */
+  align-items: center;
+}
+
+.sum p {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+:global(.dark) .sum {
+  background-color: #2a2a2a;
+  border-color: #333;
+}
+
+:global(.dark) .deductionContainer {
+  background-color: #1a1a1a;
+  border-color: #333;
+}
+
+.deductionsample {
+  display: grid;
+  margin-left: 10px;
+  grid-template-rows: 1fr;
+  grid-template-columns: 0.5fr 0.3fr 1fr 1fr 5fr;
+
+  justify-items: center;
+}
+
+.deductionsample h2 {
+  font-size: 15px;
+}
+
+:global(.dark) .deductionsample h2 {
+  color: #eee;
+}
+
+.line {
+  margin-top: 10px;
+  margin-bottom: 20px;
+}
+
+.sectionline {
+  margin: 0 10px;
+  border: none;
+  border-top: #dddddd 1px solid;
+}
+
+:global(.dark) .sectionline {
+  border-top: #333 1px solid;
+}
+
+.emptyState {
+  margin: 12px 10px 0;
+  padding: 24px;
+  border: 1px solid #d7dff7;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #ffffff 0%, #f5f8ff 100%);
+  box-shadow: 0 8px 24px rgba(37, 56, 168, 0.08);
+}
+
+:global(.dark) .emptyState {
+  background: linear-gradient(180deg, #1a1a1a 0%, #2a2a2a 100%);
+  border-color: #333;
+  box-shadow: 0 8px 24px rgba(255, 255, 255, 0.08);
+}
+
+.emptyStateTitle {
+  margin-bottom: 8px;
+  font-size: 20px;
+  font-weight: 700;
+  color: #2430ab;
+}
+
+:global(.dark) .emptyStateTitle {
+  color: #7a8cff;
+}
+
+.emptyStateBody {
+  font-size: 15px;
+  color: #44506b;
+}
+
+:global(.dark) .emptyStateBody {
+  color: #aaa;
+}
+
+.deduction h3,
+.deduction p:not(.id) {
+  font-size: 23px;
+}
+
+.id {
+  font-size: 18px;
+}
+
+.idContainer {
+  display: flex;
+  align-items: center;
+}
+
+@media (max-width: 768px) {
+  .deduction {
+    grid-template-rows: 20px 1fr;
+    grid-template-columns: 1fr 2fr 2fr 2fr;
+    margin: 5px 0;
+    margin-bottom: 2px;
+  }
+  .content {
+    padding: 15px;
+    grid-row: 2/3;
+    grid-column: 1/5;
+  }
+  .deductionsample {
+    display: grid;
+    margin-left: 10px;
+    grid-template-rows: 2fr;
+    grid-template-columns: 1fr 2fr 2fr 2fr;
+
+    justify-items: center;
+  }
+  .contentHeader {
+    grid-column: 1/5;
+  }
+  .deduction h3,
+  .deduction p {
+    font-size: 18px;
+  }
+}

@@ -1,0 +1,76 @@
+.equipmentList {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 20px;
+  width: 100%;
+  padding: 0 16px;
+}
+
+.pageTitleWrapper {
+  width: 100%;
+  margin-bottom: 24px;
+  padding: 0 12px;
+}
+
+.pageTitle {
+  text-align: center;
+  font-size: clamp(1.5rem, 3.5vw, 2.25rem);
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: break-word;
+  color: #1a1a1a;
+}
+
+:global(.dark) .pageTitle {
+  color: #fff;
+}
+
+.borrowingListWrapper {
+  width: 100%;
+  margin-bottom: 24px;
+  padding: 0 16px;
+}
+
+.borrowingListTitle {
+  margin-bottom: 12px;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #1a1a1a;
+}
+
+:global(.dark) .borrowingListTitle {
+  color: #fff;
+}
+
+.noEquipment {
+  text-align: center;
+  font-size: 1.125rem;
+  font-weight: bold;
+  margin-top: 50px;
+}
+
+.noDataMessage {
+  margin-top: 16px;
+  line-height: 1.6;
+  color: #555;
+}
+
+:global(.dark) .noDataMessage {
+  color: #ccc;
+}
+
+@media (max-width: 768px) {
+  .equipmentList {
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 16px;
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 480px) {
+  .equipmentList {
+    grid-template-columns: 1fr;
+    gap: 12px;
+    padding: 0;
+  }
+}
