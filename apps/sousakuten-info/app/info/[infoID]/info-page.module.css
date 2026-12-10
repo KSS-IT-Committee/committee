@@ -1,0 +1,44 @@
+.date {
+  color: var(--gray-7);
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 15px 0px;
+  min-height: 100px;
+}
+
+.content span {
+  overflow-wrap: anywhere;
+  word-break: normal;
+  line-break: strict;
+}
+
+.classes {
+  padding: 10px 0px;
+  color: var(--gray-5);
+}
+
+.hr {
+  margin: 7px 5px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.link {
+  display: block;
+  padding: 10px 0px;
+  color: var(--blue);
+}
+
+@media (prefers-color-scheme: dark) {
+  .date {
+    color: var(--gray-8);
+  }
+
+  .classes {
+    color: var(--gray-b);
+  }
+}
