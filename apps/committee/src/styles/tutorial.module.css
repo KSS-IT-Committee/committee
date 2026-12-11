@@ -1,0 +1,60 @@
+/* Tutorial Page Styles */
+
+.container {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+  min-height: 100vh;
+}
+
+.header {
+  text-align: center;
+  margin-bottom: 3rem;
+}
+
+.h1 {
+  font-size: 2rem;
+  font-weight: 600;
+  margin-bottom: 1rem;
+  color: #333;
+}
+
+@media (prefers-color-scheme: dark) {
+  .h1 {
+    color: #f0f0f0;
+  }
+}
+
+.h2 {
+  font-size: 1.5rem;
+  font-weight: 600;
+  margin: 2rem 0 1.5rem;
+  color: #333;
+}
+
+@media (prefers-color-scheme: dark) {
+  .h2 {
+    color: #f0f0f0;
+  }
+}
+
+/* Responsive Design */
+@media (max-width: 768px) {
+  .container {
+    padding: 2rem 1rem;
+  }
+
+  .h1 {
+    font-size: 1.75rem;
+  }
+
+  .h2 {
+    font-size: 1.3rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .h1 {
+    font-size: 1.5rem;
+  }
+}

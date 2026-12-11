@@ -1,0 +1,43 @@
+{
+  "name": "@kss/committee",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "posts": "node scripts/build-posts.mjs",
+    "predev": "npm run posts",
+    "dev": "next dev",
+    "prebuild": "npm run posts",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format:check": "prettier --check .",
+    "format": "prettier --write .",
+    "generate": "drizzle-kit generate",
+    "migrate": "drizzle-kit migrate",
+    "push": "drizzle-kit push",
+    "studio": "drizzle-kit studio",
+    "pretypecheck": "npm run posts",
+    "typecheck": "(next typegen || true) && tsc --noEmit"
+  },
+  "dependencies": {
+    "@next/third-parties": "~16.4.6",
+    "bcryptjs": "^3.0.3",
+    "drizzle-orm": "^0.45.4",
+    "framer-motion": "^12.29.0",
+    "gray-matter": "^4.0.3",
+    "next": "~16.4.6",
+    "postgres": "^3.4.9",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-syntax-highlighter": "^16.1.0",
+    "remark": "^15.0.1",
+    "remark-html": "^16.0.1",
+    "server-only": "^0.0.1"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^3.0.0",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/react-syntax-highlighter": "^15.5.13"
+  }
+}

@@ -13,7 +13,7 @@ type Entry = {
   commit: string | null;
 };
 
-const COMMIT_URL_BASE = "https://github.com/KSS-IT-Committee/2026-web/commit/";
+const COMMIT_URL_BASE = "https://github.com/KSS-IT-Committee/committee/commit/";
 
 export const metadata: Metadata = {
   title: "Changelog | 情報伝達ページ",

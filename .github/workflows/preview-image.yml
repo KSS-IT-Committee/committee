@@ -3,7 +3,9 @@ name: Preview Image
 # Builds the GHCR images that 2026-server-ansible (production + PR previews)
 # and 2026-vvps pull. One image per app:
 #
-#   ghcr.io/kss-it-committee/2026-web/<app>/preview    (+ chorus/migrator)
+#   ghcr.io/kss-it-committee/committee/<app>/preview
+#   ghcr.io/kss-it-committee/committee/chorus/migrator   (apps/chorus)
+#   ghcr.io/kss-it-committee/committee/db/migrator       (packages/db)
 #
 # Tags (same contract the per-app repos had):
 #   sha-<7 hex>  every main commit, for EVERY app — deploy-app.sh pulls
@@ -92,8 +94,9 @@ jobs:
                 build=$(jq -c --argjson t "$t" '. + [$t]' <<< "$build")
                 continue
               fi
-              app=$(jq -r '.app' <<< "$t")
-              if node scripts/affected-apps.mjs --base "$rev" --head HEAD | jq -e --arg a "$app" '.apps | index($a)' > /dev/null; then
+              id=$(jq -r '.id' <<< "$t")
+              if node scripts/affected-apps.mjs --base "$rev" --head HEAD \
+                   | jq -e --arg id "$id" '.targets | map(.id) | index($id)' > /dev/null; then
                 echo "$ref: changed since ${rev:0:7} -> build"
                 build=$(jq -c --argjson t "$t" '. + [$t]' <<< "$build")
               else
@@ -203,7 +206,9 @@ jobs:
       - name: Upload digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digests-${{ matrix.target.id }}-${{ env.PLATFORM_PAIR }}
+          # '_' delimits the id: ids contain '-' (chorus vs chorus-migrator), so a
+          # '-' delimiter would let one target's pattern match another's digests.
+          name: digests_${{ matrix.target.id }}_${{ env.PLATFORM_PAIR }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -231,7 +236,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/digests
-          pattern: digests-${{ matrix.target.id }}-*
+          pattern: digests_${{ matrix.target.id }}_*
           merge-multiple: true
 
       - name: Set up Docker Buildx

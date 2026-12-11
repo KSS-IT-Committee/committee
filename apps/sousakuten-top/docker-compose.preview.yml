@@ -16,7 +16,7 @@ services:
   # Its entrypoint runs `drizzle-kit migrate`. Without this the preview DB has no
   # schema and any DB-backed page would 500 with "relation ... does not exist".
   migrate:
-    image: ghcr.io/kss-it-committee/2026-db/migrator:latest
+    image: ghcr.io/kss-it-committee/committee/db/migrator:latest
     depends_on:
       db:
         condition: service_healthy

@@ -1,6 +1,7 @@
 # AGENTS.md
 
-Monorepo for the KSS-IT-Committee 2026 web apps. **Read README.md first** —
+Monorepo for the KSS-IT-Committee web apps (the 2026 festival apps, the
+committee site) and the shared `appdata` DB schema. **Read README.md first** —
 it has the layout, commands, CI and deploy contract.
 
 ## Rules that are easy to break
@@ -19,8 +20,14 @@ it has the layout, commands, CI and deploy contract.
 - **Changelog entries** created after the merge are named
   `web-pr-NNNN.json` (the `NNNN-changelog.json` files came from the old repos,
   whose PR numbers overlap with this repo's).
-- **`scripts/affected-apps.mjs` decides what CI builds.** If you add a new
-  shared path (something every app depends on), add it to `SHARED` there.
+- **`scripts/affected-apps.mjs` decides what CI builds.** An app is affected
+  by its own dir and by any workspace package it lists in `dependencies`; a
+  root-level path every app depends on goes in `ROOT_SHARED` there.
+- **`packages/db` is the only migrator of `appdata`.** Schema changes go in
+  `packages/db/db/schema.ts` + `npm run generate -w packages/db`, and must stay
+  additive (several apps read the same live tables). The apps' own
+  `db/schema.ts` copies never migrate. `apps/committee` has its own
+  `committee` DB and is not part of this.
 - Each app keeps its own `CLAUDE.md` / `AGENTS.md` / `docs/` with app-specific
   conventions; they still apply inside that app. Where they mention per-repo
   `npm ci`, `.github/workflows` or a per-app Dockerfile, this README wins.
