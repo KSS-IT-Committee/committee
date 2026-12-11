@@ -19,9 +19,9 @@
   },
   "dependencies": {
     "@kss/shared": "*",
-    "@next/third-parties": "~16.4.6",
+    "@next/third-parties": "~16.5.1",
     "drizzle-orm": "^0.45.4",
-    "next": "~16.4.6",
+    "next": "~16.5.1",
     "next-themes": "^0.4.6",
     "postgres": "^3.4.9",
     "react": "19.3.1",

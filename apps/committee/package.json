@@ -21,12 +21,12 @@
     "typecheck": "(next typegen || true) && tsc --noEmit"
   },
   "dependencies": {
-    "@next/third-parties": "~16.4.6",
+    "@next/third-parties": "~16.5.1",
     "bcryptjs": "^3.0.3",
     "drizzle-orm": "^0.45.4",
     "framer-motion": "^12.29.0",
     "gray-matter": "^4.0.3",
-    "next": "~16.4.6",
+    "next": "~16.5.1",
     "postgres": "^3.4.9",
     "react": "19.3.1",
     "react-dom": "19.3.1",
