@@ -1,6 +1,16 @@
 import type { NextConfig } from "next";
 
+import path from "node:path";
+
+const monorepoRoot = path.join(__dirname, "..", "..");
+
 const nextConfig: NextConfig = {
+  // Monorepo: let Next trace / bundle files outside this app (the shared
+  // library in packages/ and the hoisted root node_modules). The standalone
+  // output then mirrors the repo layout: .next/standalone/apps/<app>/server.js.
+  outputFileTracingRoot: monorepoRoot,
+  turbopack: { root: monorepoRoot },
+  transpilePackages: ["@kss/shared"],
   // Self-contained build output (.next/standalone + a minimal server.js) so the
   // production Docker image (see Dockerfile) ships only the traced runtime deps
   // and the runner serves with `node server.js`. Required by the 2026 ansible

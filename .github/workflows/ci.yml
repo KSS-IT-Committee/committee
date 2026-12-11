@@ -2,7 +2,8 @@ name: CI
 
 # One workflow for the whole monorepo. `changes` works out which apps a push
 # or PR touches (scripts/affected-apps.mjs); only those apps are checked, and
-# a change to a shared path (packages/, the root lockfile, ...) checks all.
+# a change to a shared path (a package an app depends on, the root lockfile,
+# ...) checks those apps too.
 # Branch protection should require the single "CI Status" job.
 
 on:
@@ -55,8 +56,8 @@ jobs:
             node scripts/affected-apps.mjs --github --all
           fi
 
-  shared:
-    name: Shared library
+  packages:
+    name: Packages (shared library, db schema)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -74,12 +75,20 @@ jobs:
         run: npm ci
 
       - name: Type check
-        run: npm run typecheck -w packages/shared
+        run: |
+          for dir in packages/*/; do
+            npm run typecheck --if-present -w "${dir%/}"
+          done
 
       - name: Prettier
         run: |
           npm run format:check -w packages/shared
           npm run format:root
+
+      - name: DB migrations match the schema
+        # packages/db is the only migrator of the shared appdata DB: a schema
+        # change without a generated migration would never reach production.
+        run: npm run check:migrations -w packages/db
 
   app:
     name: ${{ matrix.app }}
@@ -165,18 +174,18 @@ jobs:
   ci-status:
     name: CI Status
     runs-on: ubuntu-latest
-    needs: [changes, shared, app]
+    needs: [changes, packages, app]
     if: always()
     steps:
       - name: Check results
         env:
           CHANGES: ${{ needs.changes.result }}
-          SHARED: ${{ needs.shared.result }}
+          PACKAGES: ${{ needs.packages.result }}
           APP: ${{ needs.app.result }}
         run: |
-          echo "changes=$CHANGES shared=$SHARED app=$APP"
+          echo "changes=$CHANGES packages=$PACKAGES app=$APP"
           # `app` is skipped (not failed) when no app is affected.
-          if [[ "$CHANGES" != "success" || "$SHARED" != "success" ]] || \
+          if [[ "$CHANGES" != "success" || "$PACKAGES" != "success" ]] || \
              [[ "$APP" != "success" && "$APP" != "skipped" ]]; then
             echo "CI failed - see the jobs above."
             exit 1

@@ -1,17 +1,19 @@
-# 2026-web
+# committee
 
-KSS-IT-Committee の 2026 年度 Web アプリをまとめたモノレポです。
+KSS-IT-Committee の Web アプリ (2026 年度の行事サイト + 委員会サイト) と DB スキーマをまとめたモノレポです。
 以前は別々のリポジトリでしたが、全履歴ごとここに統合しました。
 
-| ディレクトリ                           | 旧リポジトリ                         | 本番 URL                                        |
-| -------------------------------------- | ------------------------------------ | ----------------------------------------------- |
-| `apps/event-week-top`                  | 2026-event-week-top                  | https://2026.kss-it.com (共有ログイン `/login`) |
-| `apps/sousakuten-equipment-management` | 2026-sousakuten-equipment-management | https://equipment.2026.kss-it.com               |
-| `apps/sousakuten-info`                 | 2026-sousakuten-info                 | https://sousakuten-info.2026.kss-it.com         |
-| `apps/sousakuten-top`                  | 2026-sousakuten-top                  | https://sousakuten-top.2026.kss-it.com          |
-| `apps/taiikusai-top`                   | 2026-taiikusai-top                   | https://taiikusai.2026.kss-it.com               |
-| `apps/chorus`                          | 2026-chorus                          | https://chorus.2026.kss-it.com                  |
-| `packages/shared`                      | —                                    | 全アプリ共通のライブラリ (`@kss/shared`)        |
+| ディレクトリ                           | 旧リポジトリ                         | 本番 URL                                                            |
+| -------------------------------------- | ------------------------------------ | ------------------------------------------------------------------- |
+| `apps/event-week-top`                  | 2026-event-week-top                  | https://2026.kss-it.com (共有ログイン `/login`)                     |
+| `apps/sousakuten-equipment-management` | 2026-sousakuten-equipment-management | https://equipment.2026.kss-it.com                                   |
+| `apps/sousakuten-info`                 | 2026-sousakuten-info                 | https://sousakuten-info.2026.kss-it.com                             |
+| `apps/sousakuten-top`                  | 2026-sousakuten-top                  | https://sousakuten-top.2026.kss-it.com                              |
+| `apps/taiikusai-top`                   | 2026-taiikusai-top                   | https://taiikusai.2026.kss-it.com                                   |
+| `apps/chorus`                          | 2026-chorus                          | https://chorus.2026.kss-it.com                                      |
+| `apps/committee`                       | KSS-IT-Committee.github.io           | https://kss-it.com (独自 DB `committee`・独自ログイン)              |
+| `packages/shared`                      | —                                    | 全アプリ共通のライブラリ (`@kss/shared`)                            |
+| `packages/db`                          | 2026-db                              | 共有 DB `appdata` の正式スキーマ + 唯一のマイグレーター (`@kss/db`) |
 
 ## 使い方
 
@@ -44,6 +46,22 @@ npm run typecheck                        # 全アプリ (lint / format:check / t
 | `@kss/shared/user-category`  | ユーザー名からクラスを求める `classOf`                                      |
 | `kss-build-changelog` (bin)  | `content/changelog/*.json` → `changelog.generated.json`                     |
 
+### 共有 DB スキーマ: `packages/db` (`@kss/db`)
+
+`appdata` (共有ログイン・備品・伝達など) の**正式な**スキーマとマイグレーションです。
+本番に `drizzle-kit migrate` をかけるのはここだけです
+(イメージ: `ghcr.io/kss-it-committee/committee/db/migrator`)。
+
+```bash
+DATABASE_URL=postgres://placeholder npm run generate -w packages/db   # drizzle/ にマイグレーション生成
+```
+
+CI は `db/schema.ts` を変えたのにマイグレーションを生成し忘れた PR を落とします
+(`npm run check:migrations -w packages/db`)。各アプリはまだ自分の `db/schema.ts` の
+コピーを使っていますが、`import { users } from "@kss/db/schema"` で正式スキーマを
+直接使えるようになっています (アプリの `package.json` に `"@kss/db": "*"` を足す)。
+委員会サイト (`apps/committee`) は別 DB なので対象外です。
+
 追加するときは `packages/shared/src/` にファイルを置き、`packages/shared/package.json`
 の `exports` に 1 行足すだけです。新しいライブラリを別パッケージにしたい場合は
 `packages/<name>/` を作れば workspaces が自動で拾います。
@@ -51,9 +69,10 @@ npm run typecheck                        # 全アプリ (lint / format:check / t
 ## CI / デプロイ
 
 - `.github/workflows/ci.yml` — 変更のあったアプリだけ typecheck / lint / format / test / build。
-  `packages/` やルートの lockfile を触ると全アプリが対象。必須チェックは **CI Status**。
+  パッケージ (`packages/*`) を触るとそれに依存するアプリも対象、ルートの lockfile を触ると全アプリが対象。
+  必須チェックは **CI Status**。
 - `.github/workflows/preview-image.yml` — アプリごとに
-  `ghcr.io/kss-it-committee/2026-web/<app>/preview` を作成 (`sha-<7桁>` / `main` / `pr-<N>`)。
+  `ghcr.io/kss-it-committee/committee/<app>/preview` を作成 (`sha-<7桁>` / `main` / `pr-<N>`)。
   main では触っていないアプリも `sha-<7桁>` を付け直すので、サーバー
   (2026-server-ansible) は同じイメージ ID を見て入れ替えをスキップします。
 - どのアプリが影響を受けるかは `scripts/affected-apps.mjs` が一元的に決めます。

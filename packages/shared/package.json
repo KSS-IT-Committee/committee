@@ -2,7 +2,7 @@
   "name": "@kss/shared",
   "version": "0.1.0",
   "private": true,
-  "description": "Code shared by every app in the 2026-web monorepo.",
+  "description": "Code shared by every app in the committee monorepo.",
   "type": "module",
   "exports": {
     "./session-cookie": "./src/session-cookie.ts",

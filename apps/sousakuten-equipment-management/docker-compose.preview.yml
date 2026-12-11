@@ -16,7 +16,7 @@ services:
   # drizzle-kit, so we use 2026-db's migrator image — the same image that is the
   # sole migrator in production. Its entrypoint runs `drizzle-kit migrate`.
   migrate:
-    image: ghcr.io/kss-it-committee/2026-db/migrator:latest
+    image: ghcr.io/kss-it-committee/committee/db/migrator:latest
     depends_on:
       db:
         condition: service_healthy

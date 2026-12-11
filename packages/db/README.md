@@ -1,4 +1,9 @@
-# 2026-db
+# packages/db (formerly 2026-db)
+
+> Now part of the [committee monorepo](../../README.md) as `@kss/db`. Run the
+> commands below from the repo root with `-w packages/db` (e.g.
+> `npm run generate -w packages/db`); the migrator image is built from the repo
+> root: `docker build -f packages/db/Dockerfile .`
 
 Canonical schema + migration owner for the shared **`appdata`** Postgres database.
 
@@ -128,7 +133,7 @@ successfully`, because to that old image there was nothing new).
 source /var/lib/server/state/postgres.env
 docker run --rm --network web --pull always \
   -e DATABASE_URL="$APPDATA_DATABASE_URL" \
-  ghcr.io/kss-it-committee/2026-db/migrator:latest
+  ghcr.io/kss-it-committee/committee/db/migrator:latest
 ```
 
 The migrator never says *which* migrations it ran, so confirm against the DB —

@@ -1,20 +1,26 @@
 {
-  "name": "2026-db",
+  "name": "@kss/db",
   "version": "0.0.0",
   "private": true,
-  "description": "Canonical schema + migration owner for the shared `appdata` Postgres database. The only thing that runs `drizzle-kit migrate` against production.",
+  "description": "Canonical schema + migration owner for the shared `appdata` Postgres database. The only thing that runs `drizzle-kit migrate` against production. Apps can import the canonical tables from @kss/db/schema.",
   "type": "module",
   "scripts": {
     "generate": "drizzle-kit generate",
     "migrate": "drizzle-kit migrate",
     "push": "drizzle-kit push",
-    "studio": "drizzle-kit studio"
+    "studio": "drizzle-kit studio",
+    "typecheck": "tsc --noEmit",
+    "check:migrations": "node ../../scripts/check-db-migrations.mjs"
   },
   "dependencies": {
-    "drizzle-orm": "^0.45.2",
+    "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.9"
   },
-  "devDependencies": {
-    "drizzle-kit": "^0.31.10"
+  "exports": {
+    "./schema": "./db/schema.ts"
+  },
+  "kss": {
+    "image": "db/migrator",
+    "dockerfile": "packages/db/Dockerfile"
   }
 }

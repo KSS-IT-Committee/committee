@@ -1,15 +1,12 @@
-import { dirname } from "path";
-import { fileURLToPath } from "url";
-import { FlatCompat } from "@eslint/eslintrc";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
+import nextVitals from "eslint-config-next/core-web-vitals";
+import nextTs from "eslint-config-next/typescript";
+import prettier from "eslint-config-prettier";
 import simpleImportSort from "eslint-plugin-simple-import-sort";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-const compat = new FlatCompat({
-  baseDirectory: __dirname,
-});
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const namingConventionBase = [
   "error",
@@ -44,7 +41,9 @@ const namingConventionBase = [
 
 const eslintConfig = [
   // Next.js + TypeScript + Prettier（整形系を全部off）
-  ...compat.extends("next/core-web-vitals", "next/typescript", "prettier"),
+  ...nextVitals,
+  ...nextTs,
+  prettier,
 
   // 無視対象
   {
@@ -106,6 +105,11 @@ const eslintConfig = [
 
       /* Equality operators */
       eqeqeq: ["error", "always"],
+
+      /* eslint-config-next 16 (react-hooks 7) added this React Compiler rule.
+         The existing effects predate it; keep it visible as a warning instead
+         of failing CI until they are refactored. */
+      "react-hooks/set-state-in-effect": "warn",
 
       /* React component definition */
       "react/function-component-definition": [
