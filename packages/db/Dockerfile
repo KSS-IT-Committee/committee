@@ -14,7 +14,7 @@
 #
 # Build from the REPO ROOT:  docker build -f packages/db/Dockerfile .
 
-FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS manifests
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS manifests
 WORKDIR /repo
 COPY . .
 RUN mkdir /out && find . -path ./node_modules -prune -o \
@@ -22,7 +22,7 @@ RUN mkdir /out && find . -path ./node_modules -prune -o \
       -type f -not -path "*/node_modules/*" -print \
     | while read -r f; do mkdir -p "/out/$(dirname "$f")" && cp "$f" "/out/$f"; done
 
-FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
 WORKDIR /repo
 RUN apk add --no-cache libc6-compat
 COPY --from=manifests /out/ ./
