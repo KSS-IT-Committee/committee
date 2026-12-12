@@ -2,7 +2,7 @@
 # plus the files scripts/create-member.mjs needs at runtime. Build from the
 # REPO ROOT:
 #
-#   docker build -f apps/chorus/Dockerfile -t chorus .
+#   docker build -f apps/2026-chorus/Dockerfile -t chorus .
 
 FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS manifests
 WORKDIR /repo
@@ -23,7 +23,7 @@ WORKDIR /repo
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /repo/ ./
 COPY . .
-RUN npm run build --workspace apps/chorus
+RUN npm run build --workspace apps/2026-chorus
 
 FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS runner
 WORKDIR /app
@@ -41,14 +41,14 @@ RUN addgroup --system --gid 1001 nodejs && \
 
 # `output: standalone` + outputFileTracingRoot emits a self-contained server
 # laid out like the repo (node_modules/ at the top, the app under
-# apps/chorus/). The trace does NOT include public/ or .next/static, so copy
+# apps/2026-chorus/). The trace does NOT include public/ or .next/static, so copy
 # those in by hand, plus what scripts/create-member.mjs imports.
-COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/.next/static ./apps/chorus/.next/static
-COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/public ./apps/chorus/public
-COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/scripts/create-member.mjs ./apps/chorus/scripts/create-member.mjs
-COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/src/db/schema.ts ./apps/chorus/src/db/schema.ts
-COPY --from=builder --chown=nextjs:nodejs /repo/apps/chorus/src/lib/password.ts /repo/apps/chorus/src/lib/account-validation.ts ./apps/chorus/src/lib/
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/2026-chorus/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/2026-chorus/.next/static ./apps/2026-chorus/.next/static
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/2026-chorus/public ./apps/2026-chorus/public
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/2026-chorus/scripts/create-member.mjs ./apps/2026-chorus/scripts/create-member.mjs
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/2026-chorus/src/db/schema.ts ./apps/2026-chorus/src/db/schema.ts
+COPY --from=builder --chown=nextjs:nodejs /repo/apps/2026-chorus/src/lib/password.ts /repo/apps/2026-chorus/src/lib/account-validation.ts ./apps/2026-chorus/src/lib/
 COPY --from=deps --chown=nextjs:nodejs /repo/node_modules/postgres ./node_modules/postgres
 COPY --from=deps --chown=nextjs:nodejs /repo/node_modules/drizzle-orm ./node_modules/drizzle-orm
 # Create the files dir owned by the app user so the image is also writable when
@@ -57,7 +57,7 @@ RUN mkdir -p /app/files && chown nextjs:nodejs /app/files
 
 # Start in the app dir so `docker exec <c> node scripts/create-member.mjs`
 # works exactly as before.
-WORKDIR /app/apps/chorus
+WORKDIR /app/apps/2026-chorus
 USER nextjs
 EXPOSE 3000
 

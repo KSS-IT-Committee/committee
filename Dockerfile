@@ -2,9 +2,9 @@
 # Build from the REPO ROOT so the shared library (packages/) and the single
 # root package-lock.json are in the context:
 #
-#   docker build --build-arg APP=sousakuten-info -t sousakuten-info .
+#   docker build --build-arg APP=2026-sousakuten-info -t sousakuten-info .
 #
-# (apps/chorus has its own Dockerfile because it ships extra runtime files.)
+# (apps/2026-chorus has its own Dockerfile because it ships extra runtime files.)
 # Mirrors 2026-server-ansible's runtime contract: port 3000, /api/health, and a
 # persistent /app/files bind mount.
 

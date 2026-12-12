@@ -4,7 +4,7 @@ name: Preview Image
 # and 2026-vvps pull. One image per app:
 #
 #   ghcr.io/kss-it-committee/committee/<app>/preview
-#   ghcr.io/kss-it-committee/committee/chorus/migrator   (apps/chorus)
+#   ghcr.io/kss-it-committee/committee/2026-chorus/migrator   (apps/2026-chorus)
 #   ghcr.io/kss-it-committee/committee/db/migrator       (packages/db)
 #
 # Tags (same contract the per-app repos had):

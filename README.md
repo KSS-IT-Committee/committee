@@ -3,25 +3,25 @@
 KSS-IT-Committee の Web アプリ (2026 年度の行事サイト + 委員会サイト) と DB スキーマをまとめたモノレポです。
 以前は別々のリポジトリでしたが、全履歴ごとここに統合しました。
 
-| ディレクトリ                           | 旧リポジトリ                         | 本番 URL                                                            |
-| -------------------------------------- | ------------------------------------ | ------------------------------------------------------------------- |
-| `apps/event-week-top`                  | 2026-event-week-top                  | https://2026.kss-it.com (共有ログイン `/login`)                     |
-| `apps/sousakuten-equipment-management` | 2026-sousakuten-equipment-management | https://equipment.2026.kss-it.com                                   |
-| `apps/sousakuten-info`                 | 2026-sousakuten-info                 | https://sousakuten-info.2026.kss-it.com                             |
-| `apps/sousakuten-top`                  | 2026-sousakuten-top                  | https://sousakuten-top.2026.kss-it.com                              |
-| `apps/taiikusai-top`                   | 2026-taiikusai-top                   | https://taiikusai.2026.kss-it.com                                   |
-| `apps/chorus`                          | 2026-chorus                          | https://chorus.2026.kss-it.com                                      |
-| `apps/committee`                       | KSS-IT-Committee.github.io           | https://kss-it.com (独自 DB `committee`・独自ログイン)              |
-| `packages/shared`                      | —                                    | 全アプリ共通のライブラリ (`@kss/shared`)                            |
-| `packages/db`                          | 2026-db                              | 共有 DB `appdata` の正式スキーマ + 唯一のマイグレーター (`@kss/db`) |
+| ディレクトリ                                | 旧リポジトリ                         | 本番 URL                                                            |
+| ------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------- |
+| `apps/2026-event-week-top`                  | 2026-event-week-top                  | https://2026.kss-it.com (共有ログイン `/login`)                     |
+| `apps/2026-sousakuten-equipment-management` | 2026-sousakuten-equipment-management | https://equipment.2026.kss-it.com                                   |
+| `apps/2026-sousakuten-info`                 | 2026-sousakuten-info                 | https://sousakuten-info.2026.kss-it.com                             |
+| `apps/2026-sousakuten-top`                  | 2026-sousakuten-top                  | https://sousakuten-top.2026.kss-it.com                              |
+| `apps/2026-taiikusai-top`                   | 2026-taiikusai-top                   | https://taiikusai.2026.kss-it.com                                   |
+| `apps/2026-chorus`                          | 2026-chorus                          | https://chorus.2026.kss-it.com                                      |
+| `apps/committee`                            | KSS-IT-Committee.github.io           | https://kss-it.com (独自 DB `committee`・独自ログイン)              |
+| `packages/shared`                           | —                                    | 全アプリ共通のライブラリ (`@kss/shared`)                            |
+| `packages/db`                               | 2026-db                              | 共有 DB `appdata` の正式スキーマ + 唯一のマイグレーター (`@kss/db`) |
 
 ## 使い方
 
 ```bash
-npm ci                                   # ルートで 1 回だけ。node_modules はルートに 1 つ
-npm run dev -w apps/sousakuten-info      # 1 アプリだけ起動
-npm run build -w apps/chorus             # 1 アプリだけビルド
-npm run typecheck                        # 全アプリ (lint / format:check / test / build も同様)
+npm ci                                    # ルートで 1 回だけ。node_modules はルートに 1 つ
+npm run dev -w apps/2026-sousakuten-info  # 1 アプリだけ起動
+npm run build -w apps/2026-chorus         # 1 アプリだけビルド
+npm run typecheck                         # 全アプリ (lint / format:check / test / build も同様)
 ```
 
 アプリのディレクトリに `cd` して `npm run dev` などを実行しても動きます。
@@ -77,8 +77,8 @@ CI は `db/schema.ts` を変えたのにマイグレーションを生成し忘�
   (2026-server-ansible) は同じイメージ ID を見て入れ替えをスキップします。
 - どのアプリが影響を受けるかは `scripts/affected-apps.mjs` が一元的に決めます。
 - Docker イメージはリポジトリのルートをコンテキストにしてビルドします:
-  `docker build --build-arg APP=sousakuten-info .`
-  (chorus だけ `docker build -f apps/chorus/Dockerfile .`)。
+  `docker build --build-arg APP=2026-sousakuten-info .`
+  (chorus だけ `docker build -f apps/2026-chorus/Dockerfile .`)。
 
 ## 依存関係の自動更新
 

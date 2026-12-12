@@ -1,5 +1,5 @@
 # Runs drizzle-kit migrate for chorus's own `chorus` database. Build from the
-# REPO ROOT:  docker build -f apps/chorus/Dockerfile.migrator .
+# REPO ROOT:  docker build -f apps/2026-chorus/Dockerfile.migrator .
 FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS manifests
 WORKDIR /repo
 COPY . .
@@ -10,9 +10,9 @@ RUN mkdir /out && find . -path ./node_modules -prune -o \
 FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
 WORKDIR /repo
 COPY --from=manifests /out/ ./
-RUN npm ci --no-audit --no-fund --workspace apps/chorus --include-workspace-root
-WORKDIR /repo/apps/chorus
-COPY apps/chorus/drizzle.config.ts ./
-COPY apps/chorus/drizzle ./drizzle
+RUN npm ci --no-audit --no-fund --workspace apps/2026-chorus --include-workspace-root
+WORKDIR /repo/apps/2026-chorus
+COPY apps/2026-chorus/drizzle.config.ts ./
+COPY apps/2026-chorus/drizzle ./drizzle
 
 ENTRYPOINT ["/repo/node_modules/.bin/drizzle-kit", "migrate", "--config=drizzle.config.ts"]

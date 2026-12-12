@@ -65,7 +65,7 @@ const appNames = apps.map((a) => a.name);
 const packageNames = packages.map((p) => p.name);
 
 // Every image the repo publishes. An app's own Dockerfile wins over the shared
-// root one (apps/chorus ships extra runtime files). A package publishes an
+// root one (apps/2026-chorus ships extra runtime files). A package publishes an
 // image when its package.json has "kss": { "image", "dockerfile" }.
 function appTargets(app) {
   const changelogOut =
