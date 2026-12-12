@@ -24,7 +24,7 @@
     "typecheck": "(next typegen || true) && tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "^2.23.0",
+    "@google/genai": "^3.9.0",
     "@kss/shared": "*",
     "@next/third-parties": "~16.5.1",
     "bcryptjs": "^3.0.3",
