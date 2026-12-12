@@ -47,9 +47,9 @@ const IMPORT_TRAILER = "Monorepo-Import:";
 
 const log = (msg) => console.log(`[changelog] ${msg}`);
 
-function git(argv) {
+function git(argv, cwd = appRoot) {
   return execFileSync("git", argv, {
-    cwd: appRoot,
+    cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   }).trim();
@@ -73,19 +73,112 @@ function isImportMerge(commit) {
   }
 }
 
-function gitLogFirstAdd(ref, relPath, depth = 0) {
+// Files `commit` added and deleted relative to its first parent, each as
+// path -> blob. Cached: a directory move touches every file of the app in one
+// commit, and that commit is looked up once per changelog entry.
+const changesByCommit = new Map();
+function changes(commit) {
+  if (!changesByCommit.has(commit)) {
+    const added = new Map();
+    const deleted = new Map();
+    try {
+      const out = git(
+        [
+          "diff-tree",
+          "-r",
+          "--no-renames",
+          "--no-abbrev",
+          `${commit}^1`,
+          commit,
+        ],
+        repoTop,
+      );
+      // ":<old mode> <new mode> <old blob> <new blob> <status>\t<path>"
+      for (const line of out.split("\n")) {
+        const [meta, path] = line.split("\t");
+        const [, , oldBlob, newBlob, status] = meta?.split(" ") ?? [];
+        if (status === "A") added.set(path, newBlob);
+        if (status === "D") deleted.set(path, oldBlob);
+      }
+    } catch {
+      // root commit or unreadable: nothing moved
+    }
+    changesByCommit.set(commit, { added, deleted });
+  }
+  return changesByCommit.get(commit);
+}
+
+// The app directory `commit` moved to apps/<newDir>/, if it moved one: the
+// deleted apps/<dir>/ that the most added apps/<newDir>/ files match exactly
+// (same path inside the app, same content). Judged over the whole directory,
+// not file by file, because changelog entries are often byte-identical across
+// apps (that is also why `git log --follow` is not used: it goes by content
+// alone and jumps to unrelated files).
+const movedDirCache = new Map();
+function movedDirFrom(commit, newDir) {
+  const key = `${commit} ${newDir}`;
+  if (!movedDirCache.has(key)) {
+    const { added, deleted } = changes(commit);
+    const oldDirs = new Set();
+    for (const path of deleted.keys()) {
+      const dir = /^apps\/([^/]+)\//.exec(path)?.[1];
+      if (dir && dir !== newDir) oldDirs.add(dir);
+    }
+    const prefix = `apps/${newDir}/`;
+    let best = null;
+    let bestCount = 0;
+    for (const dir of oldDirs) {
+      let count = 0;
+      for (const [path, blob] of added) {
+        if (!path.startsWith(prefix)) continue;
+        const inApp = path.slice(prefix.length);
+        if (deleted.get(`apps/${dir}/${inApp}`) === blob) count++;
+      }
+      if (count > bestCount) {
+        best = dir;
+        bestCount = count;
+      }
+    }
+    movedDirCache.set(key, best);
+  }
+  return movedDirCache.get(key);
+}
+
+// If `commit` did not really add `repoPath` but moved its app directory
+// (e.g. apps/chorus -> apps/2026-chorus), return the path it had before.
+// Moves inside an app (a file renamed within its own history) are
+// deliberately not followed, so dates from before the monorepo stay as they
+// were.
+function movedFrom(commit, repoPath) {
+  const parts = repoPath.split("/");
+  if (parts[0] !== "apps" || parts.length < 3) return null;
+  const oldDir = movedDirFrom(commit, parts[1]);
+  if (!oldDir) return null;
+  const oldPath = ["apps", oldDir, ...parts.slice(2)].join("/");
+  const { added, deleted } = changes(commit);
+  return deleted.has(oldPath) && deleted.get(oldPath) === added.get(repoPath)
+    ? oldPath
+    : null;
+}
+
+// `repoPath` is relative to the repository root and is the file's path as of
+// `ref`. `depth` bounds the import-merge recursion, `hops` the rename one.
+function gitLogFirstAdd(ref, repoPath, depth = 0, hops = 0) {
   try {
-    const out = git([
-      "log",
-      "--first-parent",
-      "--diff-filter=A",
-      // Tab-separated so a single split is unambiguous; %H is the full SHA,
-      // %aI the ISO author date.
-      "--format=%H%x09%aI",
-      ref,
-      "--",
-      relPath,
-    ]);
+    const out = git(
+      [
+        "log",
+        "--first-parent",
+        "--diff-filter=A",
+        // Tab-separated so a single split is unambiguous; %H is the full SHA,
+        // %aI the ISO author date.
+        "--format=%H%x09%aI",
+        ref,
+        "--",
+        repoPath,
+      ],
+      repoTop,
+    );
     if (!out) return null;
     // --first-parent walks only the ref's main lineage, skipping into merged
     // branches; the oldest such commit that adds the file is what we want.
@@ -93,9 +186,19 @@ function gitLogFirstAdd(ref, relPath, depth = 0) {
     const last = lines[lines.length - 1];
     const [commit, addedAt] = last.split("\t");
     if (!commit || !addedAt) return null;
+    const oldPath = hops < 5 ? movedFrom(commit, repoPath) : null;
+    if (oldPath) {
+      // A move, not an add: keep looking under the old path before it.
+      return (
+        gitLogFirstAdd(`${commit}^1`, oldPath, depth, hops + 1) ?? {
+          commit,
+          addedAt,
+        }
+      );
+    }
     if (depth < 3 && isImportMerge(commit)) {
       return (
-        gitLogFirstAdd(`${commit}^2`, relPath, depth + 1) ?? {
+        gitLogFirstAdd(`${commit}^2`, repoPath, depth + 1, hops) ?? {
           commit,
           addedAt,
         }
@@ -113,8 +216,9 @@ function gitAddedInfo(relPath) {
   // main). Fall back to local `main`, then HEAD — the last covers the case
   // where the entry isn't on main yet (pre-merge PR builds), giving the
   // contributor's first commit on the feature branch.
+  const repoPath = `${repoPrefix}${relPath}`;
   for (const ref of ["origin/main", "main", "HEAD"]) {
-    const info = gitLogFirstAdd(ref, relPath);
+    const info = gitLogFirstAdd(ref, repoPath);
     if (info) return info;
   }
   return null;
@@ -136,6 +240,9 @@ if (!existsSync(SOURCE_DIR)) {
 }
 
 const gitAvailable = hasGit();
+// The app's directory relative to the repository root (e.g. "apps/2026-chorus/").
+const repoTop = gitAvailable ? git(["rev-parse", "--show-toplevel"]) : appRoot;
+const repoPrefix = gitAvailable ? git(["rev-parse", "--show-prefix"]) : "";
 if (!gitAvailable && existsSync(OUT_FILE)) {
   log("no .git available (likely inside Docker); keeping existing artifact");
   process.exit(0);
@@ -152,7 +259,7 @@ const entries = files.map((file) => {
     throw new Error(`[changelog] ${file}: missing title or description`);
   }
   const slug = file.replace(/\.json$/, "");
-  // Path relative to the app directory; git resolves it against cwd.
+  // Path relative to the app directory (gitAddedInfo makes it repo-relative).
   const rel = `${args.src.replace(/\/$/, "")}/${file}`;
   const info = gitAvailable ? gitAddedInfo(rel) : null;
   // Uncommitted (new entry on a feature branch before merge) or no git
