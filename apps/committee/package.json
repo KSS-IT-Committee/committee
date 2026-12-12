@@ -27,7 +27,7 @@
     "framer-motion": "^12.29.0",
     "gray-matter": "^4.0.3",
     "next": "~16.5.1",
-    "postgres": "^3.4.9",
+    "postgres": "^4.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-syntax-highlighter": "^16.1.0",
