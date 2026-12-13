@@ -39,12 +39,18 @@ npm run typecheck                         # 全アプリ (lint / format:check / 
 
 どのアプリからも `import ... from "@kss/shared/<module>"` で使えます
 (各アプリの `next.config.ts` で `transpilePackages` に登録済み)。
+`session` / `db` は `@kss/db` の正式スキーマを読むので、それを使うアプリは
+`package.json` に `"@kss/db": "*"` を、`transpilePackages` に `"@kss/db"` を足してください
+(`scripts/affected-apps.mjs` は依存を推移的にはたどらないため)。
 
-| モジュール                   | 内容                                                                        |
-| ---------------------------- | --------------------------------------------------------------------------- |
-| `@kss/shared/session-cookie` | 共有ログイン cookie の契約 (各アプリの `lib/session-cookie.ts` は再 export) |
-| `@kss/shared/user-category`  | ユーザー名からクラスを求める `classOf`                                      |
-| `kss-build-changelog` (bin)  | `content/changelog/*.json` → `changelog.generated.json`                     |
+| モジュール                   | 内容                                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `@kss/shared/session-cookie` | 共有ログイン cookie の契約 (各アプリの `lib/session-cookie.ts` は再 export)                                               |
+| `@kss/shared/session`        | 共有ログインのセッション検証・作成・破棄 (`createSessionApi(db)`。各アプリの `lib/session.ts` が自分の `db` に結び付ける) |
+| `@kss/shared/db`             | 遅延生成の Drizzle クライアント (`createDb(schema)`。各アプリの `lib/db.ts` が使う)                                       |
+| `@kss/shared/proxy`          | セッション cookie の期限を延ばす `slideSessionCookie` (各アプリの `proxy.ts` が呼ぶ。`matcher` は各アプリ側に残す)        |
+| `@kss/shared/user-category`  | ユーザー名からクラスを求める `classOf`                                                                                    |
+| `kss-build-changelog` (bin)  | `content/changelog/*.json` → `changelog.generated.json`                                                                   |
 
 ### 共有 DB スキーマ: `packages/db` (`@kss/db`)
 

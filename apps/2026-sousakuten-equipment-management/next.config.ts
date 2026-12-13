@@ -12,7 +12,7 @@ const nextConfig: NextConfig = {
   // output then mirrors the repo layout: .next/standalone/apps/<app>/server.js.
   outputFileTracingRoot: MONOREPO_ROOT,
   turbopack: { root: MONOREPO_ROOT },
-  transpilePackages: ["@kss/shared"],
+  transpilePackages: ["@kss/shared", "@kss/db"],
   images: {
     // Pinned to the maintainer avatars rendered on /requests. A wildcard such
     // as "/*.png" would let anyone make /_next/image fetch and transcode any
