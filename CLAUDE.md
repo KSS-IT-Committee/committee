@@ -13,8 +13,11 @@ it has the layout, commands, CI and deploy contract.
   and `postgres` must have the same range in every app (Renovate groups them).
 - **Shared code lives in `packages/shared`** (`@kss/shared`). Before copying a
   file from one app into another, move it there instead. The apps' old
-  `lib/session-cookie.ts` / `lib/user-category.ts` are one-line re-exports —
-  edit the shared file, not the re-export.
+  `lib/session-cookie.ts` / `lib/user-category.ts` are one-line re-exports,
+  and their `lib/session.ts` / `lib/db.ts` / `proxy.ts` are thin wrappers
+  around `@kss/shared/session` / `db` / `proxy` — edit the shared file, not
+  the wrapper. (`proxy.ts` keeps its `config.matcher` inline: Next.js reads it
+  statically.)
 - **Docker builds run from the repo root** (`docker build --build-arg APP=<app> .`).
   The standalone output is `apps/<app>/.next/standalone/apps/<app>/server.js`.
 - **Changelog entries** created after the merge are named

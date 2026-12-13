@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.23.0",
+    "@kss/db": "*",
     "@kss/shared": "*",
     "@next/third-parties": "~16.5.1",
     "bcryptjs": "^3.0.3",

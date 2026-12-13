@@ -5,6 +5,9 @@
   "description": "Code shared by every app in the committee monorepo.",
   "type": "module",
   "exports": {
+    "./db": "./src/db.ts",
+    "./proxy": "./src/proxy.ts",
+    "./session": "./src/session.ts",
     "./session-cookie": "./src/session-cookie.ts",
     "./user-category": "./src/user-category.ts"
   },
@@ -15,5 +18,15 @@
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
+  },
+  "dependencies": {
+    "@kss/db": "*",
+    "drizzle-orm": "^0.45.4",
+    "postgres": "^3.4.9",
+    "server-only": "^0.0.1"
+  },
+  "peerDependencies": {
+    "next": "~16.5.1",
+    "react": "19.3.1"
   }
 }

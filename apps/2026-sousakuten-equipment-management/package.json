@@ -18,6 +18,7 @@
     "typecheck": "(next typegen || true) && tsc --noEmit"
   },
   "dependencies": {
+    "@kss/db": "*",
     "@kss/shared": "*",
     "@next/third-parties": "~16.5.1",
     "drizzle-orm": "^0.45.4",
