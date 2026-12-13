@@ -1,0 +1,22 @@
+{
+  "name": "@kss/video",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "fix": "npm run lint:fix && npm run format",
+    "typecheck": "(next typegen || true) && tsc --noEmit"
+  },
+  "dependencies": {
+    "@kss/shared": "*",
+    "next": "~16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

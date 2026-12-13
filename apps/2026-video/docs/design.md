@@ -1,0 +1,76 @@
+# 2026-video design
+
+Agreed with the owner while planning issue #6 (December 2026). This is the
+contract the code follows; change it here first.
+
+## Who can do what
+
+- **Login:** the shared event login (`kss_session` on `2026.kss-it.com`).
+  The app never shows its own login form.
+- **Viewers:** a logged-in user may watch a video when they share at least
+  one **label** with it. Labels live in this app's own `video` database; one
+  user can hold several labels. Users without a label see nothing.
+- **Uploaders** (the admins): upload and delete videos, manage labels and who
+  holds them, set quotas, read the viewing logs, and lift automatic blocks.
+  The first uploader is inserted by hand with SQL; after that, uploaders are
+  managed from the web page.
+
+## Protection model
+
+The real protection is the **per-viewer watermark**: every copy a viewer
+receives carries their ID, so a leak (screen recording or extracted file) is
+traceable. Everything else slows casual copying down or makes it visible.
+
+- **Watermark:** burned into the video for each viewer (login ID + short
+  session code, small, ~30% opacity), jumping to random positions every few
+  seconds so cropping or masking one area does not remove it.
+- **Encoding on demand:** chunks of a few seconds are watermarked only when a
+  viewer requests them, then **cached per viewer and video**.
+- **Encryption at rest:** converted videos and the per-viewer cache are both
+  stored encrypted **per chunk** (seekable). A plain cache would let anyone
+  who can read the disk leak footage that frames an innocent viewer.
+- **Delivery:** chunks travel encrypted with short-lived per-session keys and
+  are decrypted in a Web Worker. This only deters off-the-shelf downloaders;
+  it is not DRM. No code obfuscation.
+- **Logs:** every chunk fetch is logged per user and kept **30 days**.
+- **Automatic blocks:** a suspicious pattern (fetching near the rate limit,
+  everything in order with no player activity, several sessions at once,
+  chunks with no player heartbeat) blocks the user from every video at once.
+  Only an uploader can lift a block. Each block raises a warning on the admin
+  page and in the server's existing Discord channel (warnings only).
+- Signed short-lived chunk URLs, `Sec-Fetch-*` checks, one playback per user,
+  per-session rate limit, `Cache-Control: private, no-store`.
+
+## Encoding (measured on the production VPS, 4 vCPU / 3.8 GiB)
+
+| Step              | Settings                                                 | Measured                             |
+| ----------------- | -------------------------------------------------------- | ------------------------------------ |
+| Upload conversion | libx264 veryfast CRF 22 → 480p / 720p / 1080p, `nice 19` | 4.22× (all cores, 1080p HEVC → 720p) |
+| Watermark, normal | libx264 veryfast CRF 23, `nice 10`                       | 2.72× / core, ~0.8 Mbps              |
+| Watermark, busy   | libx264 ultrafast CRF 28 (when viewer buffer < ~20 s)    | 5.71× / core, ~1.6 Mbps              |
+
+- At most 3 watermark encoders and 1 upload conversion at a time; 1080p is
+  limited to 2 concurrent viewers. Up to 10 concurrent viewers expected.
+- Viewers choose 480p / 720p (default) / 1080p; no automatic switching.
+- The original upload is deleted after conversion.
+- Encoding runs in a separate worker container (queue in Postgres), so app
+  deploys do not interrupt it and CPU/memory limits apply to it alone.
+
+## Storage budget (first numbers, to be revisited)
+
+The 196 GB disk had ~29 GB in use after pruning old Docker images, and the
+server's health check warns on Discord at 85%. Superseded images pile up
+again between prunes, so the budget leaves room for that.
+
+- Converted videos: 50 GB in total; 10 GB per uploader by default (editable).
+- Per-viewer cache: 25 GB, least recently watched evicted first.
+- Uploads waiting for conversion: 15 GB, which is also the largest upload.
+- Uploads are refused when the disk has less than 40 GB free.
+- A video counts at its upload size while converting, then at its real
+  converted size.
+- Videos are not backed up; the master key lives in the ansible vault.
+
+## Not yet
+
+- iPhone support (needs `ManagedMediaSource`, iOS 17.1+) — planned later.
+- Comments on moments in a video.
