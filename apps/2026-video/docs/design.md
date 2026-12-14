@@ -15,6 +15,33 @@ contract the code follows; change it here first.
   The first uploader is inserted by hand with SQL; after that, uploaders are
   managed from the web page.
 
+## Databases
+
+| Env var              | Database               | Used for                                  | Migrated by                    |
+| -------------------- | ---------------------- | ----------------------------------------- | ------------------------------ |
+| `DATABASE_URL`       | shared `appdata`       | checking the login session (read + renew) | `packages/db` only, never here |
+| `VIDEO_DATABASE_URL` | this app's own `video` | labels, uploaders (later videos, logs, …) | this app: `npm run db:migrate` |
+
+- Schema: `db/schema.ts`; migrations: `drizzle/`. After changing the schema,
+  `VIDEO_DATABASE_URL=postgres://placeholder npm run db:generate -- --name <what>`.
+- Usernames are `appdata.users.username`. There is no foreign key across the
+  two databases, so the app checks a username exists in `appdata` before
+  storing it.
+- Permissions come only from the `video` database (`lib/access.ts`), never
+  from `appdata` roles.
+
+**First uploader**, once the account exists in the event login:
+
+```sql
+-- in the video database
+INSERT INTO uploaders (username, quota_bytes) VALUES ('<username>', 10737418240); -- 10 GiB
+```
+
+**Running locally:** set both URLs (e.g. two databases on one local
+Postgres), run `npm run migrate -w packages/db` against `appdata` and
+`npm run db:migrate` here against `video`. Set `LOCAL_DEV_USER=<username>`
+with `NODE_ENV=development` to skip the shared login.
+
 ## Protection model
 
 The real protection is the **per-viewer watermark**: every copy a viewer

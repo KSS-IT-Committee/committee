@@ -11,12 +11,18 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "fix": "npm run lint:fix && npm run format",
-    "typecheck": "(next typegen || true) && tsc --noEmit"
+    "typecheck": "(next typegen || true) && tsc --noEmit",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate"
   },
   "dependencies": {
+    "@kss/db": "*",
     "@kss/shared": "*",
+    "drizzle-orm": "^0.45.4",
     "next": "~16.5.1",
+    "postgres": "^3.4.9",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "server-only": "^0.0.1"
   }
 }

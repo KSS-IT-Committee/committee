@@ -10,7 +10,7 @@ const nextConfig: NextConfig = {
   // output then mirrors the repo layout: .next/standalone/apps/<app>/server.js.
   outputFileTracingRoot: MONOREPO_ROOT,
   turbopack: { root: MONOREPO_ROOT },
-  transpilePackages: ["@kss/shared"],
+  transpilePackages: ["@kss/shared", "@kss/db"],
   // Self-contained build output (.next/standalone + a minimal server.js) so the
   // production Docker image ships only traced runtime deps.
   output: "standalone",
