@@ -8,11 +8,11 @@ import "server-only";
  * server-only env var, so this must run on the server.
  */
 
-// A satellite app (equipment.2026.kss-it.com, …) sends the user to the shared
-// /login and wants them back afterwards, so we accept absolute https URLs whose
-// host is in the SESSION_COOKIE_DOMAIN family — and nothing else. The whole
-// `*.2026.kss-it.com` namespace is committee-controlled, so this isn't an open
-// redirect; an unrelated host still falls back to "/".
+// A satellite app (equipment.2026.kss-it.com, video.kss-it.com, …) sends the
+// user to the shared /login and wants them back afterwards, so we accept
+// absolute https URLs whose host is in the SESSION_COOKIE_DOMAIN family — and
+// nothing else. The whole `*.kss-it.com` zone is committee-controlled, so this
+// isn't an open redirect; an unrelated host still falls back to "/".
 function isAllowedReturnHost(host: string): boolean {
   const domain = process.env.SESSION_COOKIE_DOMAIN;
   if (!domain) return false;
@@ -36,7 +36,7 @@ export function safeNextPath(value: FormDataEntryValue | null): string {
     }
   }
 
-  // Absolute URL back to a sibling app under the 2026 namespace. A non-https
+  // Absolute URL back to a sibling app under the cookie domain. A non-https
   // scheme (e.g. javascript:) never matches, so this can't render a dangerous
   // href.
   try {

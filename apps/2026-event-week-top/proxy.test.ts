@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_SESSION_TTL_SECONDS,
+  LEGACY_SESSION_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   sessionCookieOptions,
 } from "@/lib/session-cookie";
@@ -130,6 +131,23 @@ describe("proxy", () => {
     const request = makeRequest({ value: "tok" });
     proxy(request);
     expect(request.cookies.get).toHaveBeenCalledWith(SESSION_COOKIE_NAME);
+  });
+
+  it("moves a token from the pre-rename cookie to the current one", () => {
+    const request = {
+      cookies: {
+        get: vi.fn((name: string) =>
+          name === LEGACY_SESSION_COOKIE_NAME
+            ? { value: "old-tok" }
+            : undefined,
+        ),
+      },
+    } as unknown as NextRequest;
+    proxy(request);
+    expect(response.cookies.set).toHaveBeenCalledTimes(1);
+    const [name, value] = response.cookies.set.mock.calls[0];
+    expect(name).toBe(SESSION_COOKIE_NAME);
+    expect(value).toBe("old-tok");
   });
 });
 

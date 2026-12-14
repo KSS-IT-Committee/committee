@@ -63,7 +63,7 @@ vi.mock("@/lib/safe-next", () => ({
   ),
 }));
 // @/lib/session-cookie is left real (it is pure). SESSION_COOKIE_NAME is the
-// literal "kss_session".
+// literal "kss_auth" (renamed from "kss_session", still read as a fallback).
 
 type CookieStore = {
   get: ReturnType<typeof vi.fn>;
@@ -224,7 +224,7 @@ describe("loginAction", () => {
     expect(cookieStore.set).toHaveBeenCalledTimes(1);
     const [name, value, options] = cookieStore.set.mock.calls[0];
     expect(name).toBe(SESSION_COOKIE_NAME);
-    expect(name).toBe("kss_session");
+    expect(name).toBe("kss_auth");
     expect(value).toBe("tok");
     // Real (pure) session-cookie options: httpOnly + lax + path "/".
     expect(options).toMatchObject({
@@ -288,10 +288,23 @@ describe("logoutAction", () => {
     expect(invalidateSession).toHaveBeenCalledWith("tok");
     expect(cookieStore.set).toHaveBeenCalledTimes(1);
     const [name, value, options] = cookieStore.set.mock.calls[0];
-    expect(name).toBe("kss_session");
+    expect(name).toBe("kss_auth");
     expect(value).toBe("");
     expect(options.maxAge).toBe(0);
     expect(redirect).toHaveBeenCalledWith("/after");
+  });
+
+  it("also ends the session of a different token left in the pre-rename cookie", async () => {
+    cookieStore.get.mockImplementation((name: string) =>
+      name === SESSION_COOKIE_NAME
+        ? { value: "new-tok" }
+        : { value: "old-tok" },
+    );
+
+    await expect(logoutAction(prev, fd({}))).rejects.toThrow("REDIRECT:/");
+
+    expect(invalidateSession).toHaveBeenCalledWith("new-tok");
+    expect(invalidateSession).toHaveBeenCalledWith("old-tok");
   });
 
   it("does not call invalidateSession when there is no token, but still clears the cookie and redirects", async () => {
@@ -303,7 +316,7 @@ describe("logoutAction", () => {
     expect(invalidateSession).not.toHaveBeenCalled();
     expect(cookieStore.set).toHaveBeenCalledTimes(1);
     const [name, value, options] = cookieStore.set.mock.calls[0];
-    expect(name).toBe("kss_session");
+    expect(name).toBe("kss_auth");
     expect(value).toBe("");
     expect(options.maxAge).toBe(0);
     expect(redirect).toHaveBeenCalledWith("/");
@@ -564,7 +577,7 @@ describe("changePasswordAction", () => {
       expect(createSession).toHaveBeenCalledWith("1A01");
       expect(cookieStore.set).toHaveBeenCalledTimes(1);
       const [name, value] = cookieStore.set.mock.calls[0];
-      expect(name).toBe("kss_session");
+      expect(name).toBe("kss_auth");
       expect(value).toBe("tok");
     });
 

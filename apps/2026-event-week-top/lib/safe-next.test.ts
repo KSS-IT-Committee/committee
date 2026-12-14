@@ -125,6 +125,35 @@ describe("safeNextPath", () => {
     });
   });
 
+  describe("absolute URLs with SESSION_COOKIE_DOMAIN = 'kss-it.com' (production)", () => {
+    function setDomain() {
+      vi.stubEnv("SESSION_COOKIE_DOMAIN", "kss-it.com");
+    }
+
+    it("returns to the video app and its previews", () => {
+      setDomain();
+      expect(safeNextPath("https://video.kss-it.com/")).toBe(
+        "https://video.kss-it.com/",
+      );
+      expect(safeNextPath("https://pr-12.video.kss-it.com/x")).toBe(
+        "https://pr-12.video.kss-it.com/x",
+      );
+    });
+
+    it("returns to a 2026 festival app", () => {
+      setDomain();
+      expect(safeNextPath("https://equipment.2026.kss-it.com/")).toBe(
+        "https://equipment.2026.kss-it.com/",
+      );
+    });
+
+    it("rejects a look-alike host", () => {
+      setDomain();
+      expect(safeNextPath("https://evilkss-it.com/")).toBe("/");
+      expect(safeNextPath("https://kss-it.com.evil.com/")).toBe("/");
+    });
+  });
+
   describe("absolute URLs with SESSION_COOKIE_DOMAIN unset", () => {
     function unsetDomain() {
       vi.stubEnv("SESSION_COOKIE_DOMAIN", undefined as unknown as string);
