@@ -9,8 +9,8 @@ type LoginLinkProps = {
 
 /**
  * Link to the shared login page that brings the user back here afterwards.
- * The /login page only honours `next` URLs inside the 2026 namespace, which
- * video.2026.kss-it.com is. Modifier clicks and no-JS fall back to the bare
+ * The /login page only honours `next` URLs under the session cookie's domain
+ * (kss-it.com), which video.kss-it.com is. Modifier clicks and no-JS fall back to the bare
  * login URL.
  */
 export function LoginLink({ loginBaseUrl }: LoginLinkProps) {

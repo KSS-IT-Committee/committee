@@ -1,0 +1,19 @@
+# Runs drizzle-kit migrate for the video app's own `video` database (never
+# `appdata`). Needs VIDEO_DATABASE_URL. Build from the REPO ROOT:
+#   docker build -f apps/2026-video/Dockerfile.migrator .
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS manifests
+WORKDIR /repo
+COPY . .
+RUN mkdir /out && find . -path ./node_modules -prune -o \
+      \( -name package.json -o -name package-lock.json \) -not -path "*/node_modules/*" -print \
+    | while read -r f; do mkdir -p "/out/$(dirname "$f")" && cp "$f" "/out/$f"; done
+
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+WORKDIR /repo
+COPY --from=manifests /out/ ./
+RUN npm ci --no-audit --no-fund --workspace apps/2026-video --include-workspace-root
+WORKDIR /repo/apps/2026-video
+COPY apps/2026-video/drizzle.config.ts ./
+COPY apps/2026-video/drizzle ./drizzle
+
+ENTRYPOINT ["/repo/node_modules/.bin/drizzle-kit", "migrate", "--config=drizzle.config.ts"]

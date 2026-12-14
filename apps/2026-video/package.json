@@ -13,7 +13,8 @@
     "fix": "npm run lint:fix && npm run format",
     "typecheck": "(next typegen || true) && tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate"
+    "db:migrate": "drizzle-kit migrate",
+    "add-uploader": "node scripts/add-uploader.mjs"
   },
   "dependencies": {
     "@kss/db": "*",
