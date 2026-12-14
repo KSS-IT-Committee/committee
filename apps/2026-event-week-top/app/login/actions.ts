@@ -17,6 +17,8 @@ import {
   invalidateSession,
 } from "@/lib/session";
 import {
+  LEGACY_SESSION_COOKIE_NAME,
+  readSessionToken,
   SESSION_COOKIE_NAME,
   sessionCookieOptions,
 } from "@/lib/session-cookie";
@@ -109,9 +111,15 @@ export async function logoutAction(
   formData: FormData,
 ): Promise<LogoutFormState> {
   const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const token = readSessionToken(cookieStore);
   if (token) {
     await invalidateSession(token);
+  }
+  // The pre-rename cookie can still be in the browser (it is never written,
+  // only left to expire). End its session too, so it can't log anyone back in.
+  const legacyToken = cookieStore.get(LEGACY_SESSION_COOKIE_NAME)?.value;
+  if (legacyToken && legacyToken !== token) {
+    await invalidateSession(legacyToken);
   }
   // Expire the cookie with the same attributes it was set with — a plain
   // delete() without the Domain attribute can't remove a Domain= cookie.

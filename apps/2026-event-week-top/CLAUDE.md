@@ -33,9 +33,10 @@ The `pre*` hooks mean you almost never invoke `npm run changelog` / `npm run pos
 
 ### Shared login (env vars)
 
-The `/login` page and `lib/session.ts` implement a credentials login whose session is shared across every app under `2026.kss-it.com`. Two non-secret runtime env vars tune it (production sets them via `2026-server-ansible`'s `app_shared_env`):
+The `/login` page and `lib/session.ts` implement a credentials login whose session is shared across every app under `kss-it.com` (the `*.2026.kss-it.com` festival apps and `video.kss-it.com`). The cookie is `kss_auth`; until 2027-01-01 the pre-rename `kss_session` (Domain `2026.kss-it.com`) is still read as a fallback. Non-secret runtime env vars tune it (production sets them via `2026-server-ansible`'s `app_shared_env`):
 
-- `SESSION_COOKIE_DOMAIN` — cookie `Domain` (prod: `2026.kss-it.com`, so all four apps + PR previews share one login). **Leave it unset for local dev / vvps** — a host-only cookie on `127.0.0.1` is still sent across ports, so cross-app login keeps working locally.
+- `SESSION_COOKIE_DOMAIN` — cookie `Domain` (prod: `kss-it.com`, so every shared-login app + PR previews share one login). **Leave it unset for local dev / vvps** — a host-only cookie on `127.0.0.1` is still sent across ports, so cross-app login keeps working locally.
+- `LOGIN_ORIGIN` — where this app's `/login` lives (prod: `https://2026.kss-it.com`, because the cookie domain's own apex `kss-it.com` is the committee site). Other apps link there, and PR previews validate sessions against it.
 - `SESSION_TTL_SECONDS` — session lifetime, default `172800` (2 days). Expiry slides on access (`proxy.ts` re-stamps the cookie; `lib/session.ts` renews the DB row).
 
 Beyond first login, `/login` also hosts a **self-service password change** (`changePasswordAction`): it self-authorizes from the session (never from form input), re-verifies the current password, then in one transaction rewrites the bcrypt hash and **revokes every session for that account** (logout across all apps via the shared `sessions` table) before re-issuing one for the current device. `users.has_logged_in` latches `true` on first login. Login and password-change are rate-limited per-**username** (not IP — the school is behind one NAT) via `lib/rate-limit.ts`, and post-login redirects pass through `lib/safe-next.ts` (open-redirect guard confined to the `SESSION_COOKIE_DOMAIN` host family).

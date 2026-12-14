@@ -4,6 +4,8 @@ import {
   DEFAULT_SESSION_TTL_SECONDS,
   getLoginBaseUrl,
   getSessionTtlSeconds,
+  LEGACY_SESSION_COOKIE_NAME,
+  readSessionToken,
   SESSION_COOKIE_NAME,
   sessionCookieOptions,
 } from "@/lib/session-cookie";
@@ -13,8 +15,9 @@ function unset(name: string): void {
 }
 
 describe("session-cookie constants", () => {
-  it("SESSION_COOKIE_NAME is 'kss_session'", () => {
-    expect(SESSION_COOKIE_NAME).toBe("kss_session");
+  it("SESSION_COOKIE_NAME is 'kss_auth', renamed from 'kss_session'", () => {
+    expect(SESSION_COOKIE_NAME).toBe("kss_auth");
+    expect(LEGACY_SESSION_COOKIE_NAME).toBe("kss_session");
   });
 
   it("DEFAULT_SESSION_TTL_SECONDS is 172800 (2 days)", () => {
@@ -48,10 +51,43 @@ describe("getLoginBaseUrl", () => {
     expect(getLoginBaseUrl()).toBe("/login");
   });
 
-  it("domain wins when both are set", () => {
-    vi.stubEnv("SESSION_COOKIE_DOMAIN", "2026.kss-it.com");
-    vi.stubEnv("LOGIN_ORIGIN", "http://localhost:3000");
+  it("LOGIN_ORIGIN wins when both are set (the cookie domain's apex is not the login host)", () => {
+    vi.stubEnv("SESSION_COOKIE_DOMAIN", "kss-it.com");
+    vi.stubEnv("LOGIN_ORIGIN", "https://2026.kss-it.com");
     expect(getLoginBaseUrl()).toBe("https://2026.kss-it.com/login");
+  });
+});
+
+describe("readSessionToken", () => {
+  function jar(values: Record<string, string>) {
+    return {
+      get: (name: string) =>
+        name in values ? { value: values[name] } : undefined,
+    };
+  }
+
+  it("reads the current cookie", () => {
+    expect(readSessionToken(jar({ kss_auth: "new" }))).toBe("new");
+  });
+
+  it("prefers the current cookie over the pre-rename one", () => {
+    expect(readSessionToken(jar({ kss_auth: "new", kss_session: "old" }))).toBe(
+      "new",
+    );
+  });
+
+  it("falls back to the pre-rename cookie", () => {
+    expect(readSessionToken(jar({ kss_session: "old" }))).toBe("old");
+  });
+
+  it("treats an empty current cookie as missing", () => {
+    expect(readSessionToken(jar({ kss_auth: "", kss_session: "old" }))).toBe(
+      "old",
+    );
+  });
+
+  it("returns undefined when neither is set", () => {
+    expect(readSessionToken(jar({}))).toBeUndefined();
   });
 });
 

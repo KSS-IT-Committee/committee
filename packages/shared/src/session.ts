@@ -8,7 +8,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { cookies } from "next/headers";
 import { cache } from "react";
 
-import { getSessionTtlSeconds, SESSION_COOKIE_NAME } from "./session-cookie";
+import { getSessionTtlSeconds, readSessionToken } from "./session-cookie";
 
 /**
  * Shared login-session core for the 2026 KSS-IT apps. Sessions live in the
@@ -66,8 +66,8 @@ function isPreviewRuntime(): boolean {
   return process.env.IS_PR_PREVIEW === "true";
 }
 
-// Base URL of the auth host a preview delegates to. Defaults to the namespace
-// apex (https://2026.kss-it.com), which production event-week-top serves.
+// Base URL of the auth host a preview delegates to. Defaults to LOGIN_ORIGIN
+// (https://2026.kss-it.com, production event-week-top), else the cookie domain.
 // PREVIEW_AUTH_HOST overrides it with an in-cluster address (e.g.
 // http://<event-week-top-container>:3000) when a preview container can't hairpin
 // back out to nginx for its own public domain; http is acceptable there because
@@ -76,6 +76,8 @@ function isPreviewRuntime(): boolean {
 function authHostBaseUrl(): string | null {
   const override = process.env.PREVIEW_AUTH_HOST;
   if (override) return override.replace(/\/$/, "");
+  const origin = process.env.LOGIN_ORIGIN;
+  if (origin) return origin.replace(/\/$/, "");
   const domain = process.env.SESSION_COOKIE_DOMAIN;
   return domain ? `https://${domain}` : null;
 }
@@ -237,7 +239,7 @@ export function createSessionApi<TSchema extends Record<string, unknown>>(
       };
     }
     const cookieStore = await cookies();
-    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const token = readSessionToken(cookieStore);
     if (!token) return null;
     return validateSessionToken(token);
   });
