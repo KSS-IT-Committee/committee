@@ -11,6 +11,7 @@ KSS-IT-Committee の Web アプリ (2026 年度の行事サイト + 委員会サ
 | `apps/2026-sousakuten-top`                  | 2026-sousakuten-top                  | https://sousakuten-top.2026.kss-it.com                              |
 | `apps/2026-taiikusai-top`                   | 2026-taiikusai-top                   | https://taiikusai.2026.kss-it.com                                   |
 | `apps/2026-chorus`                          | 2026-chorus                          | https://chorus.2026.kss-it.com                                      |
+| `apps/2026-video`                           | —                                    | https://video.kss-it.com (映像配信委員会の動画共有)                 |
 | `apps/committee`                            | KSS-IT-Committee.github.io           | https://kss-it.com (独自 DB `committee`・独自ログイン)              |
 | `packages/shared`                           | —                                    | 全アプリ共通のライブラリ (`@kss/shared`)                            |
 | `packages/db`                               | 2026-db                              | 共有 DB `appdata` の正式スキーマ + 唯一のマイグレーター (`@kss/db`) |

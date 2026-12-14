@@ -5,7 +5,8 @@ contract the code follows; change it here first.
 
 ## Who can do what
 
-- **Login:** the shared event login (`kss_session` on `2026.kss-it.com`).
+- **Login:** the shared event login: the `kss_auth` cookie on `kss-it.com`,
+  login page on `2026.kss-it.com/login`. Served at `video.kss-it.com`.
   The app never shows its own login form.
 - **Viewers:** a logged-in user may watch a video when they share at least
   one **label** with it. Labels live in this app's own `video` database; one
@@ -17,11 +18,17 @@ contract the code follows; change it here first.
 
 ## Databases
 
-| Env var              | Database               | Used for                                  | Migrated by                    |
-| -------------------- | ---------------------- | ----------------------------------------- | ------------------------------ |
-| `DATABASE_URL`       | shared `appdata`       | checking the login session (read + renew) | `packages/db` only, never here |
-| `VIDEO_DATABASE_URL` | this app's own `video` | labels, uploaders (later videos, logs, …) | this app: `npm run db:migrate` |
+| Env var              | Database               | Used for                                  | Migrated by                       |
+| -------------------- | ---------------------- | ----------------------------------------- | --------------------------------- |
+| `DATABASE_URL`       | shared `appdata`       | checking the login session (read + renew) | `packages/db` only, never here    |
+| `VIDEO_DATABASE_URL` | this app's own `video` | labels, uploaders (later videos, logs, …) | this app's migrator image (below) |
 
+- Deploys: `Dockerfile.migrator` builds `2026-video/migrator`. The server
+  (2026-server-ansible, `extra_dbs`) runs it against production on every
+  deploy before the new container starts, and gives each PR preview its own
+  empty `video` database built by that PR's migrator, so tables a PR adds
+  exist in its preview. Migrations must stay additive: the old container
+  runs on the new schema until the swap.
 - Schema: `db/schema.ts`; migrations: `drizzle/`. After changing the schema,
   `VIDEO_DATABASE_URL=postgres://placeholder npm run db:generate -- --name <what>`.
 - Usernames are `appdata.users.username`. There is no foreign key across the
@@ -30,12 +37,27 @@ contract the code follows; change it here first.
 - Permissions come only from the `video` database (`lib/access.ts`), never
   from `appdata` roles.
 
-**First uploader**, once the account exists in the event login:
+**First uploader**, once the account exists in the event login, with
+`scripts/add-uploader.mjs`. It checks the account exists in `appdata`, then
+adds it to `uploaders` (running it again changes nothing):
 
-```sql
--- in the video database
-INSERT INTO uploaders (username, quota_bytes) VALUES ('<username>', 10737418240); -- 10 GiB
+```bash
+# locally (both env vars set), from apps/2026-video
+npm run add-uploader -- <username> [--quota-gib 10]
+
+# on the server: inside the app container, script sent over ssh on stdin
+ssh ubuntu@kss-it.com docker exec -i <container> \
+  node --input-type=module - <username> < apps/2026-video/scripts/add-uploader.mjs
 ```
+
+`<container>` is `video-blue` or `video-green` for production (whichever
+`docker ps --filter label=app=video` shows), or `video-pr-<N>` for the
+preview of PR #N, which only touches that preview's own databases. A preview's
+`appdata` copy has every real username (passwords removed), and login there
+goes through production, so use your real account.
+
+For that to work in the container, `next.config.ts` keeps `postgres` out of
+the bundle (`serverExternalPackages`) so the image ships it in `node_modules/`.
 
 **Running locally:** set both URLs (e.g. two databases on one local
 Postgres), run `npm run migrate -w packages/db` against `appdata` and

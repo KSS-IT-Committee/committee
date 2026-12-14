@@ -11,6 +11,10 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: MONOREPO_ROOT,
   turbopack: { root: MONOREPO_ROOT },
   transpilePackages: ["@kss/shared", "@kss/db"],
+  // Load `postgres` with plain Node require instead of bundling it, so the
+  // standalone image ships it in node_modules/. scripts/add-uploader.mjs is run
+  // inside the app container and needs to import it from there.
+  serverExternalPackages: ["postgres"],
   // Self-contained build output (.next/standalone + a minimal server.js) so the
   // production Docker image ships only traced runtime deps.
   output: "standalone",
