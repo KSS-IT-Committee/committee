@@ -42,6 +42,7 @@ async function ownUpload(id: string) {
   if (!viewer?.isUploader || !isUuid(id)) return null;
   const [video] = await videoDb
     .select({
+      id: videos.id,
       uploadedBy: videos.uploadedBy,
       status: videos.status,
       receivedBytes: videos.receivedBytes,
@@ -132,7 +133,8 @@ export async function PUT(request: Request, { params }: Context) {
 
   let file;
   try {
-    file = await open(uploadPath(storage.dir, id), "r+");
+    // The id read back from the database, not the URL's.
+    file = await open(uploadPath(storage.dir, video.id), "r+");
   } catch {
     // Cancelled meanwhile: the row and file are gone.
     return notFound();

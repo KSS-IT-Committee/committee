@@ -184,9 +184,11 @@ async function removeVideo(id: string): Promise<boolean> {
     .delete(videos)
     .where(eq(videos.id, id))
     .returning({ id: videos.id });
+  if (!gone) return false;
+  // The id read back from the database, not the caller's.
   const storage = storageState();
-  if (storage.enabled) await removeVideoFiles(storage.dir, id);
-  return gone !== undefined;
+  if (storage.enabled) await removeVideoFiles(storage.dir, gone.id);
+  return true;
 }
 
 /** Cancel an upload from the upload page (by id, not a form). */

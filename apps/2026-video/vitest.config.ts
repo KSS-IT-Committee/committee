@@ -15,6 +15,12 @@ export default defineConfig({
     unstubEnvs: true,
   },
   resolve: {
-    alias: [{ find: /^@\/(.*)$/, replacement: path.resolve(dirname, "$1") }],
+    alias: [
+      {
+        find: "server-only",
+        replacement: path.resolve(dirname, "test/stubs/server-only.ts"),
+      },
+      { find: /^@\/(.*)$/, replacement: path.resolve(dirname, "$1") },
+    ],
   },
 });

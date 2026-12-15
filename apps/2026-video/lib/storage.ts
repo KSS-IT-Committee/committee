@@ -39,10 +39,19 @@ function uploadsDir(dir: string): string {
   return path.join(dir, "uploads");
 }
 
-/** Path of a video's upload file. `id` is a UUID from the database. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Path of a video's upload file. Callers pass ids read back from the
+ * database, but this still refuses anything that isn't a UUID or would land
+ * outside the uploads folder.
+ */
 export function uploadPath(dir: string, id: string): string {
-  if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error(`bad video id: ${id}`);
-  return path.join(uploadsDir(dir), `${id}.part`);
+  if (!UUID.test(id)) throw new Error("bad video id");
+  const folder = path.resolve(uploadsDir(dir));
+  const file = path.resolve(folder, `${id}.part`);
+  if (!file.startsWith(folder + path.sep)) throw new Error("bad video id");
+  return file;
 }
 
 export async function ensureUploadsDir(dir: string): Promise<void> {
