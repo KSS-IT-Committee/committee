@@ -10,6 +10,7 @@ import { uploaderOrNotFound } from "@/lib/access";
 import { listUploaders } from "@/lib/admin-data";
 import {
   formatGib,
+  formatSize,
   GIB,
   MAX_QUOTA_GIB,
   MAX_USERNAME_LENGTH,
@@ -67,11 +68,12 @@ export default async function UploadersPage() {
         )}
       </div>
 
-      <table className="w-full max-w-3xl text-left text-sm">
+      <table className="w-full max-w-3xl text-left text-sm [&_td]:pr-3 [&_th]:pr-3">
         <thead>
           <tr className="border-b border-neutral-300 dark:border-neutral-700">
             <th className="py-1">ユーザー名</th>
             <th className="py-1">容量（GiB）</th>
+            <th className="py-1 text-right">使用中</th>
             <th className="py-1">追加した人</th>
             <th className="py-1">追加日時</th>
             <th className="py-1" />
@@ -110,6 +112,11 @@ export default async function UploadersPage() {
                       className={`${INPUT} w-24`}
                     />
                   </ActionForm>
+                </td>
+                <td
+                  className={`py-1 text-right ${uploader.usedBytes > uploader.quotaBytes ? "text-red-600 dark:text-red-400" : ""}`}
+                >
+                  {formatSize(uploader.usedBytes)}
                 </td>
                 <td className="py-1 font-mono">{uploader.createdBy ?? "—"}</td>
                 <td className="py-1">{formatDateTime(uploader.createdAt)}</td>

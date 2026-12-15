@@ -27,6 +27,10 @@ can be POSTed directly.
 - `/admin/labels/<id>`: add users by pasting usernames (spaces, newlines or
   commas; unknown ones are listed back and the rest still added), remove
   users, rename, delete (removes the label from everyone holding it).
+- `/admin/videos`: every video with its status; `/admin/videos/new` uploads
+  one; `/admin/videos/<id>` changes its title and labels or deletes it. Any
+  uploader may edit or delete any video; its size counts against the
+  uploader who uploaded it.
 - `/admin/uploaders`: add uploaders, change quotas, remove uploaders. Shows
   the sum of all quotas against the 50 GiB video budget and warns past it.
   Nobody can remove themselves, and the last uploader can't be removed; the
@@ -85,6 +89,27 @@ the bundle (`serverExternalPackages`) so the image ships it in `node_modules/`.
 Postgres), run `npm run migrate -w packages/db` against `appdata` and
 `npm run db:migrate` here against `video`. Set `LOCAL_DEV_USER=<username>`
 with `NODE_ENV=development` to skip the shared login.
+
+## Uploads
+
+The browser sends a file in 8 MiB pieces (nginx accepts 25 MiB per request):
+
+1. `startUpload` (server action) checks the quota, the pending budget and free
+   disk under one Postgres advisory lock, so two uploads started at once can't
+   share the same room, then creates the `videos` row (`uploading`) and an
+   empty `uploads/<id>.part`.
+2. `PUT /api/uploads/<id>?offset=N` writes one piece. Pieces must arrive in
+   order: a wrong offset gets 409 with the server's `receivedBytes`, which is
+   also how the page resumes after a dropped connection (same tab only). Only
+   the uploader who started it may send; others get 404. The proxy skips this
+   path, since Next buffers a request body in memory for the proxy.
+3. The last piece turns the video `queued` for the worker (step 4b).
+
+An upload nobody sent a piece to for 24 hours is deleted the next time anyone
+starts one, and so is any upload file over an hour old with no `videos` row
+(left behind if deleting a file failed). A new upload's file is created
+before its row, so a row is never visible without its file. Files live under `VIDEO_STORAGE_DIR`; with it unset, and always in
+PR previews, uploading is switched off and the pages say so.
 
 ## Protection model
 

@@ -1,11 +1,17 @@
 import "server-only";
 
 import { users } from "@kss/db/schema";
-import { asc, count, eq, inArray, sum } from "drizzle-orm";
+import { asc, count, desc, eq, inArray, sql, sum } from "drizzle-orm";
 
-import { labels, uploaders, userLabels } from "@/db/schema";
+import {
+  labels,
+  uploaders,
+  userLabels,
+  videoLabels,
+  videos,
+} from "@/db/schema";
 import { appdataDb } from "@/lib/appdata-db";
-import { videoDb } from "@/lib/video-db";
+import { videoDb, type VideoExecutor } from "@/lib/video-db";
 
 /** Reads for the uploader admin pages. Writes live in app/admin/actions.ts. */
 
@@ -62,16 +68,29 @@ export type UploaderRow = {
   createdAt: Date;
 };
 
-export async function listUploaders(): Promise<UploaderRow[]> {
-  return videoDb
-    .select({
-      username: uploaders.username,
-      quotaBytes: uploaders.quotaBytes,
-      createdBy: uploaders.createdBy,
-      createdAt: uploaders.createdAt,
-    })
-    .from(uploaders)
-    .orderBy(asc(uploaders.username));
+export async function listUploaders(): Promise<
+  (UploaderRow & { usedBytes: number })[]
+> {
+  const [rows, usage] = await Promise.all([
+    videoDb
+      .select({
+        username: uploaders.username,
+        quotaBytes: uploaders.quotaBytes,
+        createdBy: uploaders.createdBy,
+        createdAt: uploaders.createdAt,
+      })
+      .from(uploaders)
+      .orderBy(asc(uploaders.username)),
+    videoDb
+      .select({ username: videos.uploadedBy, used: QUOTA_USE })
+      .from(videos)
+      .groupBy(videos.uploadedBy),
+  ]);
+  const used = new Map(usage.map((u) => [u.username, u.used]));
+  return rows.map((row) => ({
+    ...row,
+    usedBytes: used.get(row.username) ?? 0,
+  }));
 }
 
 /** Sum of every uploader's quota, in bytes. */
@@ -96,4 +115,141 @@ export async function existingUsernames(
     .from(users)
     .where(inArray(users.username, usernames));
   return new Set(rows.map((row) => row.username));
+}
+
+/* ───────────────────────────── videos ───────────────────────────── */
+
+/**
+ * What videos count against a quota: the upload size until converted, the
+ * converted size once ready, nothing once failed (docs/design.md).
+ */
+const QUOTA_USE = sql<number>`coalesce(sum(case
+  when ${videos.status} = 'ready' then ${videos.storedBytes}
+  when ${videos.status} = 'failed' then 0
+  else ${videos.uploadBytes} end), 0)`.mapWith(Number);
+
+/** Bytes the uploader's videos count for against their quota. */
+export async function quotaUsedBytes(
+  username: string,
+  db: VideoExecutor = videoDb,
+): Promise<number> {
+  const [row] = await db
+    .select({ used: QUOTA_USE })
+    .from(videos)
+    .where(eq(videos.uploadedBy, username));
+  return row?.used ?? 0;
+}
+
+/**
+ * Everyone's uploads not yet converted (`pendingBytes`), and how much of the
+ * ones still arriving is yet to come (`incomingBytes`).
+ */
+export async function pendingUploadBytes(
+  db: VideoExecutor = videoDb,
+): Promise<{ pendingBytes: number; incomingBytes: number }> {
+  const [row] = await db
+    .select({
+      pending: sql<number>`coalesce(sum(${videos.uploadBytes}), 0)`.mapWith(
+        Number,
+      ),
+      incoming:
+        sql<number>`coalesce(sum(case when ${videos.status} = 'uploading'
+        then ${videos.uploadBytes} - ${videos.receivedBytes} else 0 end), 0)`.mapWith(
+          Number,
+        ),
+    })
+    .from(videos)
+    .where(inArray(videos.status, ["uploading", "queued", "converting"]));
+  return {
+    pendingBytes: row?.pending ?? 0,
+    incomingBytes: row?.incoming ?? 0,
+  };
+}
+
+export type VideoRow = {
+  id: string;
+  title: string;
+  uploadedBy: string;
+  status: (typeof videos.status.enumValues)[number];
+  originalName: string;
+  uploadBytes: number;
+  receivedBytes: number;
+  storedBytes: number;
+  error: string | null;
+  createdAt: Date;
+  labels: { id: number; name: string }[];
+};
+
+const VIDEO_COLUMNS = {
+  id: videos.id,
+  title: videos.title,
+  uploadedBy: videos.uploadedBy,
+  status: videos.status,
+  originalName: videos.originalName,
+  uploadBytes: videos.uploadBytes,
+  receivedBytes: videos.receivedBytes,
+  storedBytes: videos.storedBytes,
+  error: videos.error,
+  createdAt: videos.createdAt,
+};
+
+async function withLabels(
+  rows: Omit<VideoRow, "labels">[],
+): Promise<VideoRow[]> {
+  if (rows.length === 0) return [];
+  const links = await videoDb
+    .select({
+      videoId: videoLabels.videoId,
+      id: labels.id,
+      name: labels.name,
+    })
+    .from(videoLabels)
+    .innerJoin(labels, eq(labels.id, videoLabels.labelId))
+    .where(
+      inArray(
+        videoLabels.videoId,
+        rows.map((row) => row.id),
+      ),
+    )
+    .orderBy(asc(labels.name));
+  return rows.map((row) => ({
+    ...row,
+    labels: links
+      .filter((link) => link.videoId === row.id)
+      .map(({ id, name }) => ({ id, name })),
+  }));
+}
+
+/** Every video, newest first. */
+export async function listVideos(): Promise<VideoRow[]> {
+  const rows = await videoDb
+    .select(VIDEO_COLUMNS)
+    .from(videos)
+    .orderBy(desc(videos.createdAt));
+  return withLabels(rows);
+}
+
+export async function getVideo(id: string): Promise<VideoRow | null> {
+  if (!isUuid(id)) return null;
+  const rows = await videoDb
+    .select(VIDEO_COLUMNS)
+    .from(videos)
+    .where(eq(videos.id, id))
+    .limit(1);
+  const [video] = await withLabels(rows);
+  return video ?? null;
+}
+
+/** All labels, for the label pickers. */
+export async function allLabels(): Promise<{ id: number; name: string }[]> {
+  return videoDb
+    .select({ id: labels.id, name: labels.name })
+    .from(labels)
+    .orderBy(asc(labels.name));
+}
+
+export function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+    value,
+  );
 }
