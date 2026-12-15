@@ -74,6 +74,10 @@ function env(name: string): string {
   return value;
 }
 
+// Everything the worker (and ffmpeg, which inherits this) creates is private
+// to its user: folders 0700, files 0600, as the app's uploads are.
+process.umask(0o077);
+
 const storage = path.resolve(env("VIDEO_STORAGE_DIR"));
 let master: Buffer;
 try {
@@ -130,19 +134,29 @@ function run(
 async function probe(input: string): Promise<Probe> {
   let output: string;
   try {
-    output = await run("ffprobe", [
-      "-v",
-      "error",
-      "-print_format",
-      "json",
-      "-show_format",
-      "-show_streams",
-      input,
-    ]);
+    output = await run(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        input,
+      ],
+      // Registered so a shutdown kills it too (handle() then sees `stopping`
+      // first and puts the video back instead of failing it).
+      (child) => {
+        if (current) current.child = child;
+      },
+    );
   } catch {
     throw new NotAVideo(
       "動画として読み込めませんでした（対応していない形式か、壊れたファイルです）",
     );
+  } finally {
+    if (current) current.child = null;
   }
   const result = readProbe(JSON.parse(output));
   if (!result) {
@@ -164,6 +178,9 @@ async function cleanUp(id: string): Promise<void> {
 }
 
 async function convert(id: string): Promise<void> {
+  // A stop that arrived while the job was being claimed: don't start work
+  // (handle() puts the video back without counting the attempt).
+  if (stopping) throw new Gone();
   const input = uploadPath(storage, id);
   const info = await probe(input);
   const renditions = chooseRenditions(info);
@@ -175,26 +192,34 @@ async function convert(id: string): Promise<void> {
 
   // ffmpeg, at the lowest CPU priority, while checking every few seconds
   // that nobody deleted the video meanwhile.
+  // Checked again after the awaits above, right before ffmpeg starts: from
+  // here on shutdown() kills it through `current`.
+  if (stopping) throw new Gone();
   const started = Date.now();
   let deleted = false;
+  // This encode's own ffmpeg, and whether it is over: a status check still in
+  // flight when it ends must not touch the next video's encoder.
+  let encoder: ChildProcess | null = null;
+  let settled = false;
   const encoding = run(
     "nice",
     [
       "-n",
       "19",
       "ffmpeg",
-      ...ffmpegArgs(input, work, renditions, info.hasAudio, THREADS),
+      ...ffmpegArgs(input, work, renditions, info, THREADS),
     ],
     (child) => {
+      encoder = child;
       if (current) current.child = child;
     },
   );
   const watch = setInterval(() => {
     stillConverting(id)
       .then((ok) => {
-        if (!ok && !deleted) {
+        if (!settled && !ok && !deleted) {
           deleted = true;
-          current?.child?.kill("SIGKILL");
+          encoder?.kill("SIGKILL");
         }
       })
       .catch(() => {});
@@ -205,6 +230,7 @@ async function convert(id: string): Promise<void> {
     if (deleted) throw new Gone();
     throw error;
   } finally {
+    settled = true;
     clearInterval(watch);
     if (current) current.child = null;
   }
@@ -293,8 +319,14 @@ async function markFailed(id: string, reason: string): Promise<void> {
     where id = ${id} and status = 'converting'
     returning id`;
   await cleanUp(id);
-  // A failed video keeps nothing on disk (and counts nothing against quota).
-  if (rows.length > 0) await rm(uploadPath(storage, id), { force: true });
+  // A failed video keeps nothing on disk (and counts nothing against quota):
+  // not its upload, and not a finished folder an earlier try renamed into
+  // place before the database update that would have made it ready failed.
+  // Only after this update matched: a row in any other state isn't ours.
+  if (rows.length > 0) {
+    await rm(uploadPath(storage, id), { force: true });
+    await rm(videoPath(storage, id), { recursive: true, force: true });
+  }
 }
 
 /** Take the oldest waiting video; null when there is none. */
