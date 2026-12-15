@@ -82,16 +82,20 @@ function appTargets(app) {
       changelogOut,
     },
   ];
-  const migrator = `${app.dir}/Dockerfile.migrator`;
-  if (existsSync(join(ROOT, migrator))) {
-    targets.push({
-      id: `${app.name}-migrator`,
-      app: app.name,
-      image: `${app.name}/migrator`,
-      dockerfile: migrator,
-      buildArgs: "",
-      changelogOut: "",
-    });
+  // Extra images an app ships next to the web one: Dockerfile.<kind> builds
+  // <app>/<kind> (the migrator for its own database, the video worker).
+  for (const kind of ["migrator", "worker"]) {
+    const dockerfile = `${app.dir}/Dockerfile.${kind}`;
+    if (existsSync(join(ROOT, dockerfile))) {
+      targets.push({
+        id: `${app.name}-${kind}`,
+        app: app.name,
+        image: `${app.name}/${kind}`,
+        dockerfile,
+        buildArgs: "",
+        changelogOut: "",
+      });
+    }
   }
   return targets;
 }

@@ -14,7 +14,9 @@ import { isUuid, pendingUploadBytes, quotaUsedBytes } from "@/lib/admin-data";
 import {
   ensureUploadsDir,
   freeDiskBytes,
-  listUploadFiles,
+  listStoredEntries,
+  removeConvertedFiles,
+  removeUploadFile,
   removeVideoFiles,
   storageState,
   uploadPath,
@@ -83,32 +85,40 @@ async function removeAbandonedUploads(dir: string): Promise<void> {
 }
 
 /**
- * Delete upload files that no video row points at. Deleting a row and then
- * its file are two steps, so a failed or interrupted removal (or a deletion
- * while storage was switched off) can leave a file behind; this finds it
- * later. Young files are skipped: startUpload creates the file just before
- * its row.
+ * Delete stored files nothing needs any more: upload files whose video is
+ * gone, converted or failed, and converted folders whose video is gone.
+ * Deleting a row and then its files are two steps, so a failed or
+ * interrupted removal (or a deletion while storage was switched off) can
+ * leave files behind; this finds them later. Young entries are skipped:
+ * startUpload creates the file just before its row, and the worker finishes
+ * a folder just before marking the video ready.
  */
-async function removeOrphanUploadFiles(dir: string): Promise<void> {
+async function removeOrphanFiles(dir: string): Promise<void> {
   const cutoff = Date.now() - ORPHAN_FILE_GRACE_MS;
-  const old = (await listUploadFiles(dir)).filter(
-    (file) => file.modifiedMs < cutoff,
+  const old = (await listStoredEntries(dir)).filter(
+    (entry) => entry.modifiedMs < cutoff,
   );
   if (old.length === 0) return;
   const rows = await videoDb
-    .select({ id: videos.id })
+    .select({ id: videos.id, status: videos.status })
     .from(videos)
     .where(
       inArray(
         videos.id,
-        old.map((file) => file.id),
+        old.map((entry) => entry.id),
       ),
     );
-  const live = new Set(rows.map((row) => row.id));
+  const status = new Map(rows.map((row) => [row.id, row.status]));
   await Promise.all(
-    old
-      .filter((file) => !live.has(file.id))
-      .map((file) => removeVideoFiles(dir, file.id)),
+    old.map((entry) => {
+      const now = status.get(entry.id);
+      if (entry.kind === "video") {
+        return now ? null : removeConvertedFiles(dir, entry.id);
+      }
+      return !now || now === "ready" || now === "failed"
+        ? removeUploadFile(dir, entry.id)
+        : null;
+    }),
   );
 }
 
@@ -144,7 +154,7 @@ export async function startUpload(
 
   await ensureUploadsDir(storage.dir);
   await removeAbandonedUploads(storage.dir);
-  await removeOrphanUploadFiles(storage.dir);
+  await removeOrphanFiles(storage.dir);
 
   // The file exists before its row, so nobody can see (and delete) the row
   // while the file is still to be created. "wx": never an existing file.
@@ -249,7 +259,7 @@ async function removeVideo(id: string): Promise<boolean> {
     .returning({ id: videos.id });
   if (!gone) return false;
   // The id read back from the database, not the caller's. If this removal
-  // fails (or storage is off), removeOrphanUploadFiles deletes the file later.
+  // fails (or storage is off), removeOrphanFiles deletes the files later.
   const storage = storageState();
   if (storage.enabled) await removeVideoFiles(storage.dir, gone.id);
   return true;

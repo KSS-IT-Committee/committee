@@ -82,6 +82,9 @@ CI は `db/schema.ts` を変えたのにマイグレーションを生成し忘�
   `ghcr.io/kss-it-committee/committee/<app>/preview` を作成 (`sha-<7桁>` / `main` / `pr-<N>`)。
   main では触っていないアプリも `sha-<7桁>` を付け直すので、サーバー
   (2026-server-ansible) は同じイメージ ID を見て入れ替えをスキップします。
+  アプリに `Dockerfile.migrator` / `Dockerfile.worker` があれば、同じタグで
+  `<app>/migrator` / `<app>/worker` も作ります (2026-chorus と 2026-video の
+  マイグレーター、2026-video の動画変換ワーカー)。
 - どのアプリが影響を受けるかは `scripts/affected-apps.mjs` が一元的に決めます。
 - Docker イメージはリポジトリのルートをコンテキストにしてビルドします:
   `docker build --build-arg APP=2026-sousakuten-info .`

@@ -1,0 +1,36 @@
+# The video conversion worker (worker/main.ts): ffmpeg + Node, run with Node's
+# built-in TypeScript type stripping, no build step. Needs VIDEO_DATABASE_URL,
+# VIDEO_STORAGE_DIR and VIDEO_MASTER_KEY. Build from the REPO ROOT:
+#   docker build -f apps/2026-video/Dockerfile.worker .
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS manifests
+WORKDIR /repo
+COPY . .
+RUN mkdir /out && find . -path ./node_modules -prune -o \
+      \( -name package.json -o -name package-lock.json \) -not -path "*/node_modules/*" -print \
+    | while read -r f; do mkdir -p "/out/$(dirname "$f")" && cp "$f" "/out/$f"; done
+
+# Install from the root lockfile, then keep only what the worker imports:
+# postgres (which has no dependencies of its own).
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS deps
+WORKDIR /repo
+COPY --from=manifests /out/ ./
+RUN npm ci --no-audit --no-fund --omit=dev --ignore-scripts --workspace apps/2026-video
+
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+RUN apk add --no-cache ffmpeg tini && \
+    addgroup --system --gid 1001 nodejs && \
+    adduser --system --uid 1001 --ingroup nodejs worker
+WORKDIR /app
+ENV NODE_ENV=production
+# The same persistent files dir the app uses (deploy-app.sh bind-mounts it).
+ENV VIDEO_STORAGE_DIR=/app/files
+COPY --from=deps /repo/node_modules/postgres ./node_modules/postgres
+RUN echo '{"type":"module","private":true}' > package.json && \
+    mkdir -p /app/files && chown worker:nodejs /app/files
+COPY apps/2026-video/lib/video-crypto.ts apps/2026-video/lib/video-layout.ts ./lib/
+COPY apps/2026-video/worker/main.ts apps/2026-video/worker/plan.ts ./worker/
+USER worker
+# tini forwards SIGTERM to Node (which stops ffmpeg and requeues the video)
+# and reaps any stray children.
+ENTRYPOINT ["/sbin/tini", "--"]
+CMD ["node", "worker/main.ts"]

@@ -3,12 +3,21 @@ import "server-only";
 import { mkdir, readdir, rm, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 
+import {
+  idFromEntry,
+  partialVideoPath,
+  uploadPath,
+  uploadsDir,
+  videoPath,
+  videosDir,
+} from "@/lib/video-layout";
+
+export { uploadPath };
+
 /**
  * Video files on disk, under VIDEO_STORAGE_DIR (a host folder the deploy
- * mounts into the app and, later, the worker container):
- *
- *   uploads/<video id>.part   an upload still arriving, or waiting for the
- *                             worker; deleted once converted
+ * mounts into the app and the conversion worker). The layout is in
+ * lib/video-layout.ts.
  *
  * Uploads are off when VIDEO_STORAGE_DIR is unset, and always off in PR
  * previews, so a preview never touches real storage.
@@ -35,25 +44,6 @@ export function storageState(): StorageState {
   return { enabled: true, dir: path.resolve(dir) };
 }
 
-function uploadsDir(dir: string): string {
-  return path.join(dir, "uploads");
-}
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-/**
- * Path of a video's upload file. Callers pass ids read back from the
- * database, but this still refuses anything that isn't a UUID or would land
- * outside the uploads folder.
- */
-export function uploadPath(dir: string, id: string): string {
-  if (!UUID.test(id)) throw new Error("bad video id");
-  const folder = path.resolve(uploadsDir(dir));
-  const file = path.resolve(folder, `${id}.part`);
-  if (!file.startsWith(folder + path.sep)) throw new Error("bad video id");
-  return file;
-}
-
 export async function ensureUploadsDir(dir: string): Promise<void> {
   await mkdir(uploadsDir(dir), { recursive: true, mode: 0o700 });
 }
@@ -64,32 +54,58 @@ export async function freeDiskBytes(dir: string): Promise<number> {
   return stats.bavail * stats.bsize;
 }
 
-/** Every upload file with its video id and last change, for cleanups. */
-export async function listUploadFiles(
-  dir: string,
-): Promise<{ id: string; modifiedMs: number }[]> {
-  const folder = uploadsDir(dir);
-  let names: string[];
-  try {
-    names = await readdir(folder);
-  } catch {
-    return [];
-  }
-  const files: { id: string; modifiedMs: number }[] = [];
-  for (const name of names) {
-    const id = name.endsWith(".part") ? name.slice(0, -".part".length) : "";
-    if (!UUID.test(id)) continue;
+export type StoredEntry = {
+  id: string;
+  kind: "upload" | "video";
+  modifiedMs: number;
+};
+
+/**
+ * Every upload file and converted-video folder with its video id and last
+ * change, for cleanups. The worker's own partial output and scratch space
+ * are left out: the worker cleans those itself.
+ */
+export async function listStoredEntries(dir: string): Promise<StoredEntry[]> {
+  const entries: StoredEntry[] = [];
+  for (const [kind, folder] of [
+    ["upload", uploadsDir(dir)],
+    ["video", videosDir(dir)],
+  ] as const) {
+    let names: string[];
     try {
-      const info = await stat(path.join(folder, name));
-      files.push({ id, modifiedMs: info.mtimeMs });
+      names = await readdir(folder);
     } catch {
-      // Removed meanwhile.
+      continue;
+    }
+    for (const name of names) {
+      if (name.startsWith(".")) continue;
+      const id = idFromEntry(name);
+      if (!id || (kind === "upload") !== name.endsWith(".part")) continue;
+      try {
+        const info = await stat(path.join(folder, name));
+        entries.push({ id, kind, modifiedMs: info.mtimeMs });
+      } catch {
+        // Removed meanwhile.
+      }
     }
   }
-  return files;
+  return entries;
+}
+
+export async function removeUploadFile(dir: string, id: string): Promise<void> {
+  await rm(uploadPath(dir, id), { force: true });
+}
+
+export async function removeConvertedFiles(
+  dir: string,
+  id: string,
+): Promise<void> {
+  await rm(videoPath(dir, id), { recursive: true, force: true });
+  await rm(partialVideoPath(dir, id), { recursive: true, force: true });
 }
 
 /** Remove everything stored for a video; missing files are fine. */
 export async function removeVideoFiles(dir: string, id: string): Promise<void> {
-  await rm(uploadPath(dir, id), { force: true });
+  await removeUploadFile(dir, id);
+  await removeConvertedFiles(dir, id);
 }

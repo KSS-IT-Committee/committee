@@ -4,7 +4,7 @@ import Link from "next/link";
 import { uploaderOrNotFound } from "@/lib/access";
 import { listVideos } from "@/lib/admin-data";
 import { formatSize } from "@/lib/admin-input";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatDuration, formatQualities } from "@/lib/format";
 import { storageState } from "@/lib/storage";
 import { VIDEO_STATUS_TEXT } from "@/lib/video-status";
 
@@ -47,6 +47,7 @@ export default async function VideosPage() {
               <th className="py-1">題名</th>
               <th className="py-1">状態</th>
               <th className="py-1">ラベル</th>
+              <th className="py-1 text-right">長さ</th>
               <th className="py-1 text-right">サイズ</th>
               <th className="py-1">アップロードした人</th>
               <th className="py-1">日時</th>
@@ -70,11 +71,27 @@ export default async function VideosPage() {
                   {VIDEO_STATUS_TEXT[video.status]}
                   {video.status === "uploading" &&
                     `（${Math.floor((video.receivedBytes / video.uploadBytes) * 100)}%）`}
+                  {video.status === "ready" && video.qualities.length > 0 && (
+                    <span className="text-neutral-500">
+                      {" "}
+                      （{formatQualities(video.qualities)}）
+                    </span>
+                  )}
+                  {video.status === "failed" && video.error && (
+                    <span className="line-clamp-2 block text-xs break-all text-red-700 dark:text-red-400">
+                      {video.error}
+                    </span>
+                  )}
                 </td>
                 <td className="py-1">
                   {video.labels.length === 0
                     ? "—"
                     : video.labels.map((label) => label.name).join("、")}
+                </td>
+                <td className="py-1 text-right">
+                  {video.durationSeconds === null
+                    ? "—"
+                    : formatDuration(video.durationSeconds)}
                 </td>
                 <td className="py-1 text-right">
                   {formatSize(
