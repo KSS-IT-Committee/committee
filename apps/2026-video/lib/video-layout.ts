@@ -9,6 +9,10 @@
  *   videos/.<id>.partial/         encrypted output being written
  *   videos/<id>/<height>/<n>.seg  the converted video: one AES-256-GCM
  *                                 encrypted MPEG-TS piece per ~4 s
+ *   cache/<id>/<viewer>/<height>-<n>-<mode>.c
+ *                                 a piece watermarked for one viewer (fMP4),
+ *                                 encrypted; <viewer> is a keyed hash of the
+ *                                 username, never the username itself
  *
  * Every path is built from a video id checked to be a UUID and then checked to
  * stay inside its folder, so no input can point outside the storage dir.
@@ -52,6 +56,10 @@ export function uploadsDir(dir: string): string {
 
 export function videosDir(dir: string): string {
   return path.join(dir, "videos");
+}
+
+export function cacheRoot(dir: string): string {
+  return path.join(dir, "cache");
 }
 
 export function workRoot(dir: string): string {
@@ -100,4 +108,34 @@ export function idFromEntry(name: string): string | null {
       ? name.slice(1, -".partial".length)
       : name;
   return UUID.test(id) ? id : null;
+}
+
+/** How a cached piece was encoded (docs/design.md, "Encoding"). */
+export type EncodeMode = "normal" | "fast";
+
+const VIEWER = /^[0-9a-f]{32}$/;
+
+/** A video's folder in the per-viewer cache (all viewers). */
+export function cacheVideoPath(dir: string, id: string): string {
+  checkId(id);
+  return inside(cacheRoot(dir), id);
+}
+
+/** One watermarked piece in the per-viewer cache. */
+export function cachePiecePath(
+  dir: string,
+  id: string,
+  viewer: string,
+  height: number,
+  index: number,
+  mode: EncodeMode,
+): string {
+  if (!VIEWER.test(viewer)) throw new Error("bad viewer key");
+  if (!Number.isInteger(height) || height <= 0) throw new Error("bad height");
+  if (!Number.isInteger(index) || index < 0) throw new Error("bad index");
+  if (mode !== "normal" && mode !== "fast") throw new Error("bad mode");
+  return inside(
+    cacheVideoPath(dir, id),
+    path.join(viewer, `${height}-${index}-${mode}.c`),
+  );
 }

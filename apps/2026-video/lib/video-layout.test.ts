@@ -3,6 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  cachePiecePath,
+  cacheVideoPath,
   idFromEntry,
   partialVideoPath,
   segmentName,
@@ -47,5 +49,24 @@ describe("idFromEntry", () => {
     for (const name of ["notes.txt", `${ID}.tmp`, ".partial", "x.part"]) {
       expect(idFromEntry(name)).toBeNull();
     }
+  });
+});
+
+describe("cache paths", () => {
+  const viewer = "0123456789abcdef0123456789abcdef";
+  it("keep pieces under cache/<video>/<viewer>/", () => {
+    expect(cachePiecePath("/s", ID, viewer, 720, 3, "fast")).toBe(
+      `/s/cache/${ID}/${viewer}/720-3-fast.c`,
+    );
+    expect(cacheVideoPath("/s", ID)).toBe(`/s/cache/${ID}`);
+  });
+  it("refuse anything that isn't a viewer key, size, index or mode", () => {
+    expect(() => cachePiecePath("/s", ID, "../x", 720, 3, "fast")).toThrow();
+    expect(() => cachePiecePath("/s", ID, viewer, 0, 3, "fast")).toThrow();
+    expect(() => cachePiecePath("/s", ID, viewer, 720, -1, "fast")).toThrow();
+    expect(() =>
+      cachePiecePath("/s", ID, viewer, 720, 3, "x" as "fast"),
+    ).toThrow();
+    expect(() => cacheVideoPath("/s", "../etc")).toThrow();
   });
 });

@@ -1,6 +1,8 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  bigserial,
+  boolean,
   check,
   doublePrecision,
   index,
@@ -10,6 +12,7 @@ import {
   pgTable,
   primaryKey,
   serial,
+  smallint,
   text,
   timestamp,
   uuid,
@@ -177,5 +180,85 @@ export const videoLabels = pgTable(
   (table) => [
     primaryKey({ columns: [table.videoId, table.labelId] }),
     index("video_labels_label_id_idx").on(table.labelId),
+  ],
+);
+
+/**
+ * One playback of a video: what the player is allowed to fetch (step 5,
+ * docs/design.md "Watching"). A user has at most one open playback; starting
+ * another ends the older one (`end_reason` = `replaced`). The watermark burned
+ * into pieces shows the username and `code`. Kept 30 days (the worker purges
+ * them), so the viewing logs can be read back with them.
+ */
+export const playbackSessions = pgTable(
+  "playback_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    username: varchar("username", { length: 32 }).notNull(),
+    videoId: uuid("video_id")
+      .notNull()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    // Short code in the watermark, so a leaked copy names the playback too.
+    code: varchar("code", { length: 8 }).notNull(),
+    // The size the player is fetching now (1080p is limited; see design).
+    quality: smallint("quality").notNull(),
+    userAgent: varchar("user_agent", { length: 300 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    // Any piece fetch or heartbeat; a playback silent for a minute is over.
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    endReason: varchar("end_reason", { length: 16 }),
+    // Player heartbeats (every ~15 s): step 6 compares them with piece
+    // fetches to tell a player from a downloader.
+    heartbeats: integer("heartbeats").notNull().default(0),
+    lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }),
+    positionSeconds: doublePrecision("position_seconds"),
+    bufferedSeconds: doublePrecision("buffered_seconds"),
+    playing: boolean("playing"),
+  },
+  (table) => [
+    index("playback_sessions_username_idx").on(table.username),
+    index("playback_sessions_created_at_idx").on(table.createdAt),
+  ],
+);
+
+/**
+ * Every piece request that reached a playback, allowed or refused (the
+ * viewing log, docs/design.md). No foreign keys, so the log outlives a
+ * deleted video or playback; kept 30 days (the worker purges it).
+ */
+export const pieceFetches = pgTable(
+  "piece_fetches",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    sessionId: uuid("session_id").notNull(),
+    username: varchar("username", { length: 32 }).notNull(),
+    videoId: uuid("video_id").notNull(),
+    quality: smallint("quality").notNull(),
+    pieceIndex: integer("piece_index").notNull(),
+    // HTTP status sent: 200, or why it was refused (403, 404, 409, 429, 503).
+    status: smallint("status").notNull(),
+    // Served from the per-viewer cache, and how it had been encoded
+    // (`normal` / `fast`), and the watermark code burned into it.
+    cacheHit: boolean("cache_hit"),
+    mode: varchar("mode", { length: 8 }),
+    watermarkCode: varchar("watermark_code", { length: 8 }),
+    bytes: integer("bytes"),
+    tookMs: integer("took_ms"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("piece_fetches_created_at_idx").on(table.createdAt),
+    index("piece_fetches_username_created_at_idx").on(
+      table.username,
+      table.createdAt,
+    ),
+    index("piece_fetches_session_id_idx").on(table.sessionId),
   ],
 );

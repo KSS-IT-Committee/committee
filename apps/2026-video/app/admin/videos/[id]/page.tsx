@@ -4,10 +4,12 @@ import { notFound } from "next/navigation";
 
 import { deleteVideo, updateVideo } from "@/app/admin/videos/actions";
 import { ActionForm } from "@/components/admin/ActionForm";
+import { Player } from "@/components/player/Player";
 import { uploaderOrNotFound } from "@/lib/access";
 import { allLabels, getVideo } from "@/lib/admin-data";
 import { formatSize } from "@/lib/admin-input";
 import { formatDateTime, formatDuration, formatQualities } from "@/lib/format";
+import { playbackSetup } from "@/lib/playback";
 import { MAX_TITLE_LENGTH } from "@/lib/upload-rules";
 import { VIDEO_STATUS_TEXT } from "@/lib/video-status";
 
@@ -25,6 +27,7 @@ export default async function VideoPage({
   if (!video) notFound();
   const labelList = await allLabels();
   const held = new Set(video.labels.map((label) => label.id));
+  const setup = playbackSetup();
 
   return (
     <section className="space-y-8">
@@ -34,6 +37,22 @@ export default async function VideoPage({
         </Link>
         <h1 className="text-2xl font-bold">{video.title}</h1>
       </div>
+
+      {video.status === "ready" && (
+        <div className="max-w-3xl space-y-2">
+          <h2 className="font-semibold">プレビュー</h2>
+          {setup.enabled ? (
+            <Player videoId={video.id} />
+          ) : (
+            <p className="text-sm text-amber-700 dark:text-amber-400">
+              {setup.reason}
+            </p>
+          )}
+          <p className="text-xs text-neutral-500">
+            視聴者と同じ再生です（あなたのログインIDが入り、記録も残ります）。
+          </p>
+        </div>
+      )}
 
       <dl className="grid max-w-xl grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
         <dt className="text-neutral-500">状態</dt>

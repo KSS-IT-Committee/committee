@@ -3,11 +3,14 @@
  * process in its own container: it takes uploaded videos from the `videos`
  * table one at a time, converts them to 480p/720p/1080p ~4 s MPEG-TS pieces
  * with ffmpeg, encrypts each piece, stores them under VIDEO_STORAGE_DIR and
- * marks the video ready. Run with Node's TypeScript type stripping:
+ * marks the video ready. Every 10 minutes it also deletes viewing logs older
+ * than 30 days and keeps the per-viewer cache under budget
+ * (worker/housekeeping.ts). Run with Node's TypeScript type stripping:
  *
  *   node worker/main.ts
  *
- * Env: VIDEO_DATABASE_URL, VIDEO_STORAGE_DIR, VIDEO_MASTER_KEY.
+ * Env: VIDEO_DATABASE_URL, VIDEO_STORAGE_DIR, VIDEO_MASTER_KEY, optionally
+ * VIDEO_WORKER_THREADS and VIDEO_CACHE_BYTES (default 25 GB).
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
@@ -40,6 +43,7 @@ import {
   workPath,
   workRoot,
 } from "../lib/video-layout.ts";
+import { DEFAULT_CACHE_BYTES, purgeLogs, tidyCache } from "./housekeeping.ts";
 import {
   chooseRenditions,
   ffmpegArgs,
@@ -53,6 +57,11 @@ const MAX_ATTEMPTS = 3;
 // Threads per decoder/encoder; match the container's CPU limit.
 const THREADS = Math.max(1, Number(process.env.VIDEO_WORKER_THREADS) || 2);
 const STDERR_TAIL = 2_000;
+const HOUSEKEEPING_MS = 10 * 60 * 1000;
+const CACHE_BUDGET =
+  Number(process.env.VIDEO_CACHE_BYTES) > 0
+    ? Number(process.env.VIDEO_CACHE_BYTES)
+    : DEFAULT_CACHE_BYTES;
 
 /** A failure retrying won't fix (the file isn't a usable video). */
 class NotAVideo extends Error {}
@@ -426,12 +435,35 @@ function shutdown(signal: string): void {
   wake?.();
 }
 
+/**
+ * Viewing-log retention and the per-viewer cache budget, on a timer of its
+ * own so a long conversion doesn't hold it up (worker/housekeeping.ts).
+ */
+let tidying = false;
+async function housekeeping(): Promise<void> {
+  if (tidying || stopping) return;
+  tidying = true;
+  try {
+    const purged = await purgeLogs(sql);
+    const cache = await tidyCache(sql, storage, CACHE_BUDGET);
+    if (purged.logs || purged.playbacks || cache.evicted || cache.dropped) {
+      log("housekeeping", { ...purged, ...cache });
+    }
+  } catch (error) {
+    log("housekeeping failed", { error: (error as Error).message });
+  } finally {
+    tidying = false;
+  }
+}
+
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
 async function main(): Promise<void> {
   await recover();
   log("ready", { storage });
+  void housekeeping();
+  const tidyTimer = setInterval(() => void housekeeping(), HOUSEKEEPING_MS);
   while (!stopping) {
     let job: { id: string; attempts: number } | null = null;
     try {
@@ -442,6 +474,7 @@ async function main(): Promise<void> {
     if (job) await handle(job);
     else await sleep(POLL_MS);
   }
+  clearInterval(tidyTimer);
   await sql.end({ timeout: 5 });
   log("stopped");
 }
