@@ -11,10 +11,13 @@ import { labels, uploaders, videoLabels, videos } from "@/db/schema";
 import { getViewer, type Viewer } from "@/lib/access";
 import type { ActionState } from "@/lib/action-state";
 import { isUuid, pendingUploadBytes, quotaUsedBytes } from "@/lib/admin-data";
+import { clipRangeProblem, parseTimecode } from "@/lib/clip";
+import { endPlaybacksOf } from "@/lib/playback";
 import {
   ensureUploadsDir,
   freeDiskBytes,
   listStoredEntries,
+  removeCachedPieces,
   removeConvertedFiles,
   removeUploadFile,
   removeVideoFiles,
@@ -249,19 +252,39 @@ async function reserveUpload(
 }
 
 /**
- * Delete a video and its files, whatever state it is in. Any uploader may;
- * its size stops counting against its uploader's quota.
+ * Delete a video and its files, whatever state it is in, with its clips
+ * (the database cascades). Any uploader may; its size stops counting against
+ * its uploader's quota. Open playbacks of it and its clips end as `deleted`;
+ * their records stay for the 30 days (docs/design.md, "Logs").
  */
 async function removeVideo(id: string): Promise<boolean> {
-  const [gone] = await videoDb
-    .delete(videos)
-    .where(eq(videos.id, id))
-    .returning({ id: videos.id });
+  const gone = await videoDb.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ id: videos.id })
+      .from(videos)
+      .where(eq(videos.id, id))
+      .for("update");
+    if (!row) return null;
+    const clips = await tx
+      .select({ id: videos.id })
+      .from(videos)
+      .where(eq(videos.sourceVideoId, row.id));
+    const ids = [row.id, ...clips.map((clip) => clip.id)];
+    // Before the delete, which sets their video to null.
+    await endPlaybacksOf(tx, ids, "deleted");
+    await tx.delete(videos).where(eq(videos.id, row.id));
+    return ids;
+  });
   if (!gone) return false;
-  // The id read back from the database, not the caller's. If this removal
-  // fails (or storage is off), removeOrphanFiles deletes the files later.
+  // Ids read back from the database, not the caller's. If this removal
+  // fails (or storage is off), removeOrphanFiles and the worker's cache
+  // trim delete the files later.
   const storage = storageState();
-  if (storage.enabled) await removeVideoFiles(storage.dir, gone.id);
+  if (storage.enabled) {
+    await Promise.all(
+      gone.map((video) => removeVideoFiles(storage.dir, video)),
+    );
+  }
   return true;
 }
 
@@ -326,6 +349,189 @@ export async function updateVideo(
     return true;
   });
   if (!found) return { ok: false, message: "動画が見つかりません" };
+  refresh();
+  return { ok: true, message: "保存しました" };
+}
+
+const NO_VIDEO = "動画が見つかりません";
+
+/** Title, labels and range from a clip form (start/end as typed). */
+function readClipForm(formData: FormData) {
+  const title = parseTitle(formData.get("title"));
+  const labelIds = parseLabelIds(
+    formData.getAll("labelIds").map((value) => Number(value)),
+  );
+  const start = parseTimecode(formData.get("start"));
+  const end = parseTimecode(formData.get("end"));
+  return { title, labelIds, start, end };
+}
+
+/** Replace a video's labels with those of `wanted` that still exist. */
+async function setLabels(tx: VideoExecutor, id: string, wanted: number[]) {
+  const keep = await lockExistingLabels(tx, wanted);
+  await tx.delete(videoLabels).where(eq(videoLabels.videoId, id));
+  if (keep.length > 0) {
+    await tx
+      .insert(videoLabels)
+      .values(keep.map((labelId) => ({ videoId: id, labelId })))
+      .onConflictDoNothing();
+  }
+}
+
+/**
+ * Make a clip (切り出し) of a converted video: a time range with its own
+ * title and labels, playing the source's pieces (docs/design.md "Clips").
+ * Any uploader may. It has no files and counts against no quota.
+ */
+export async function createClip(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const viewer = await uploaderOrNull();
+  if (!viewer) return { ok: false, message: NOT_ALLOWED };
+  const sourceId = formData.get("sourceId");
+  if (typeof sourceId !== "string" || !isUuid(sourceId)) {
+    return { ok: false, message: NO_VIDEO };
+  }
+  const form = readClipForm(formData);
+  if (!form.title.ok) return { ok: false, message: form.title.error };
+  if (!form.labelIds.ok) return { ok: false, message: form.labelIds.error };
+  const title = form.title.value;
+  const labelIds = form.labelIds.value;
+
+  const outcome = await videoDb.transaction(async (tx) => {
+    // Locked so the source can't be deleted before the clip is in.
+    const [video] = await tx
+      .select({
+        id: videos.id,
+        status: videos.status,
+        sourceVideoId: videos.sourceVideoId,
+        durationSeconds: videos.durationSeconds,
+        originalName: videos.originalName,
+        uploadBytes: videos.uploadBytes,
+      })
+      .from(videos)
+      .where(eq(videos.id, sourceId))
+      .for("key share");
+    if (!video) return { ok: false as const, message: NO_VIDEO };
+    if (video.sourceVideoId !== null) {
+      return {
+        ok: false as const,
+        message: "切り出しからは切り出せません。元の動画から切り出してください",
+      };
+    }
+    if (video.status !== "ready" || video.durationSeconds === null) {
+      return {
+        ok: false as const,
+        message: "変換が終わった動画だけ切り出せます",
+      };
+    }
+    const problem = clipRangeProblem(
+      form.start,
+      form.end,
+      video.durationSeconds,
+    );
+    if (problem) return { ok: false as const, message: problem };
+    const start = form.start!;
+    const end = Math.min(form.end!, video.durationSeconds);
+    const now = new Date();
+    const [clip] = await tx
+      .insert(videos)
+      .values({
+        title,
+        uploadedBy: viewer.username,
+        status: "ready",
+        // Upload fields mirror the source (the columns require them); a clip
+        // stores nothing, so it counts nothing (stored_bytes 0).
+        originalName: video.originalName,
+        uploadBytes: video.uploadBytes,
+        receivedBytes: video.uploadBytes,
+        uploadedAt: now,
+        convertedAt: now,
+        durationSeconds: end - start,
+        sourceVideoId: video.id,
+        clipStartSeconds: start,
+        clipEndSeconds: end,
+      })
+      .returning({ id: videos.id });
+    await setLabels(tx, clip.id, labelIds);
+    return { ok: true as const };
+  });
+  if (!outcome.ok) return outcome;
+  refresh();
+  return { ok: true, message: "切り出しを作りました" };
+}
+
+/**
+ * Change a clip's title, labels and range. A new range ends its open
+ * playbacks (`changed`) and drops its cached pieces, which were cut for the
+ * old one.
+ */
+export async function updateClip(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  if (!(await uploaderOrNull())) return { ok: false, message: NOT_ALLOWED };
+  const id = formData.get("id");
+  if (typeof id !== "string" || !isUuid(id)) {
+    return { ok: false, message: NO_VIDEO };
+  }
+  const form = readClipForm(formData);
+  if (!form.title.ok) return { ok: false, message: form.title.error };
+  if (!form.labelIds.ok) return { ok: false, message: form.labelIds.error };
+  const title = form.title.value;
+  const labelIds = form.labelIds.value;
+
+  const outcome = await videoDb.transaction(async (tx) => {
+    const [clip] = await tx
+      .select({
+        id: videos.id,
+        sourceVideoId: videos.sourceVideoId,
+        clipStart: videos.clipStartSeconds,
+        clipEnd: videos.clipEndSeconds,
+      })
+      .from(videos)
+      .where(eq(videos.id, id))
+      .for("update");
+    if (!clip?.sourceVideoId) return { ok: false as const, message: NO_VIDEO };
+    const [source] = await tx
+      .select({ durationSeconds: videos.durationSeconds })
+      .from(videos)
+      .where(eq(videos.id, clip.sourceVideoId));
+    if (source?.durationSeconds == null) {
+      return { ok: false as const, message: NO_VIDEO };
+    }
+    const problem = clipRangeProblem(
+      form.start,
+      form.end,
+      source.durationSeconds,
+    );
+    if (problem) return { ok: false as const, message: problem };
+    const start = form.start!;
+    const end = Math.min(form.end!, source.durationSeconds);
+    const moved = start !== clip.clipStart || end !== clip.clipEnd;
+    await tx
+      .update(videos)
+      .set({
+        title,
+        clipStartSeconds: start,
+        clipEndSeconds: end,
+        durationSeconds: end - start,
+        updatedAt: new Date(),
+      })
+      .where(eq(videos.id, clip.id));
+    await setLabels(tx, clip.id, labelIds);
+    if (moved) await endPlaybacksOf(tx, [clip.id], "changed");
+    return { ok: true as const, moved, id: clip.id };
+  });
+  if (!outcome.ok) return outcome;
+  const storage = storageState();
+  // Best effort: pieces cut for the old range no longer decrypt anyway
+  // (lib/playback.ts binds them to the range), and the worker trims the
+  // cache.
+  if (outcome.moved && storage.enabled) {
+    await removeCachedPieces(storage.dir, outcome.id).catch(() => {});
+  }
   refresh();
   return { ok: true, message: "保存しました" };
 }

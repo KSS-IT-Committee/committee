@@ -111,3 +111,11 @@ export async function removeVideoFiles(dir: string, id: string): Promise<void> {
   await removeUploadFile(dir, id);
   await removeConvertedFiles(dir, id);
 }
+
+/** Remove a video's (or clip's) per-viewer cache only; missing is fine. */
+export async function removeCachedPieces(
+  dir: string,
+  id: string,
+): Promise<void> {
+  await rm(cacheVideoPath(dir, id), { recursive: true, force: true });
+}

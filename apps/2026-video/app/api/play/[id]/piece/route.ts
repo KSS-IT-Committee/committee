@@ -12,6 +12,7 @@ import {
   getPlayback,
   logPieceFetch,
   noteServedQuality,
+  plannedPieces,
   playableVideo,
   playbackSetup,
   watermarkedPiece,
@@ -96,11 +97,14 @@ export async function GET(request: Request, { params }: Context) {
   if (playback.endedAt) {
     return refuseLogged(409, playback.endReason ?? "ended");
   }
+  // The video (or clip) was deleted under an open playback.
+  if (playback.videoId === null) return refuseLogged(409, "deleted");
   const video = await playableVideo(user.username, playback.videoId);
   const rendition = video?.renditions.find((r) => r.quality === quality);
-  if (!video || !rendition || index >= rendition.segmentSeconds.length) {
-    return refuseLogged(404, "not-found");
-  }
+  // Only the pieces of what is watched: a clip's range and nothing else.
+  const piece =
+    video && rendition ? plannedPieces(video, rendition)[index] : undefined;
+  if (!video || !piece) return refuseLogged(404, "not-found");
   if (!pieceLimiter.take(playback.id, Date.now())) {
     return refuseLogged(429, "rate");
   }
@@ -113,26 +117,27 @@ export async function GET(request: Request, { params }: Context) {
     // reservation if needed; only then any cache or encoder work.
     const refused = await claimPiece(playback.id, quality);
     if (refused) return await refuseLogged(refused.status, refused.reason);
-    const piece = await watermarkedPiece({
+    const served = await watermarkedPiece({
       setup,
       video,
       playback,
       quality,
       index,
+      piece,
       mode: url.searchParams.get("fast") === "1" ? "fast" : "normal",
     });
     const body = encryptBlob(
       deliveryKey(setup.master, playback.id),
       deliveryAad(playback.id, quality, index),
-      piece.data,
+      served.data,
     );
     await noteServedQuality(playback.id, quality);
     await log(200, {
-      cacheHit: piece.cacheHit,
-      mode: piece.mode,
-      watermarkCode: piece.code,
+      cacheHit: served.cacheHit,
+      mode: served.mode,
+      watermarkCode: served.code,
       bytes: body.length,
-      tookMs: piece.tookMs,
+      tookMs: served.tookMs,
     });
     return new Response(new Uint8Array(body), {
       headers: { ...NO_STORE, "Content-Type": "application/octet-stream" },

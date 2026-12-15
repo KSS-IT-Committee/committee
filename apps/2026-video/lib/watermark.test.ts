@@ -90,6 +90,41 @@ describe("pieceEncodeArgs", () => {
     }
   });
 
+  it("cuts a clip's piece exactly, re-encoding the sound only then", () => {
+    const cut = (from: number | null, to: number | null, hasAudio = true) =>
+      pieceEncodeArgs({
+        mode: "normal",
+        height: 720,
+        text: "4D11 X",
+        seeds,
+        fontFile: font,
+        cut: { from, to, hasAudio },
+      });
+    const first = cut(8.9568, null);
+    // 1 ms early, so a frame right at the cut isn't lost to rounding.
+    expect(after(first, "-vf")).toMatch(/^trim=start=8\.955800,drawtext=/);
+    expect(after(first, "-af")).toBe("atrim=start=8.955800");
+    expect(after(first, "-c:a")).toBe("aac");
+    expect(first).not.toContain("aac_adtstoasc");
+    expect(first).toContain("-copyts");
+
+    const both = cut(8.5, 10, true);
+    expect(after(both, "-vf")).toMatch(/^trim=start=8\.499000:end=9\.999000,/);
+    expect(after(both, "-af")).toBe("atrim=start=8.499000:end=9.999000");
+
+    const silent = cut(null, 20.25, false);
+    expect(after(silent, "-vf")).toMatch(/^trim=end=20\.249000,/);
+    expect(silent).not.toContain("-af");
+    expect(silent).not.toContain("-c:a");
+
+    // No cut: the sound is copied as before.
+    const whole = cut(null, null);
+    expect(after(whole, "-vf")).toMatch(/^drawtext=/);
+    expect(after(whole, "-c:a")).toBe("copy");
+    expect(() => cut(-1, null)).toThrow();
+    expect(() => cut(Number.NaN, null)).toThrow();
+  });
+
   it("names the codecs MSE is asked for", () => {
     expect(pieceMimeType(true)).toBe(
       'video/mp4; codecs="avc1.64002a,mp4a.40.2"',
