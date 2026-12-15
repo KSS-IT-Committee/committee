@@ -15,7 +15,7 @@
  *   access: proxy.ts re-stamps the cookie and lib/session.ts renews the DB
  *   row, so a session only dies after a full TTL without any access.
  * - LOGIN_ORIGIN — where event-week-top's /login page lives:
- *   "https://2026.kss-it.com" in production (the cookie domain's own apex,
+ *   "https://login.kss-it.com" in production (the cookie domain's own apex,
  *   kss-it.com, is the committee site), "http://localhost:3000" in local dev.
  *   Unset, it falls back to https://<SESSION_COOKIE_DOMAIN>.
  */

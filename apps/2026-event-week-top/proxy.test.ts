@@ -8,14 +8,15 @@ import {
   sessionCookieOptions,
 } from "@/lib/session-cookie";
 
-const { nextMock } = vi.hoisted(() => {
-  return { nextMock: vi.fn() };
+const { nextMock, redirectMock } = vi.hoisted(() => {
+  return { nextMock: vi.fn(), redirectMock: vi.fn() };
 });
 
 vi.mock("next/server", () => {
   return {
     NextResponse: {
       next: nextMock,
+      redirect: redirectMock,
     },
   };
 });
@@ -30,8 +31,15 @@ function makeResponse(): FakeResponse {
   return { cookies: { set: vi.fn() } };
 }
 
-function makeRequest(cookie: { value: string } | undefined): NextRequest {
+function makeRequest(
+  cookie: { value: string } | undefined,
+  { host = "2026.kss-it.com", path = "/", method = "GET" } = {},
+): NextRequest {
+  const [pathname, query] = path.split("?");
   return {
+    method,
+    headers: { get: (name: string) => (name === "host" ? host : null) },
+    nextUrl: { pathname, search: query ? `?${query}` : "" },
     cookies: {
       get: vi.fn((name: string) => {
         if (name === SESSION_COOKIE_NAME) return cookie;
@@ -52,8 +60,10 @@ describe("proxy", () => {
     unset("SESSION_COOKIE_DOMAIN");
     unset("SESSION_TTL_SECONDS");
     unset("NODE_ENV");
+    unset("LOGIN_ONLY_HOST");
     response = makeResponse();
     nextMock.mockReturnValue(response);
+    redirectMock.mockReset();
   });
 
   it("returns the NextResponse.next() object", () => {
@@ -135,6 +145,9 @@ describe("proxy", () => {
 
   it("moves a token from the pre-rename cookie to the current one", () => {
     const request = {
+      method: "GET",
+      headers: { get: () => "2026.kss-it.com" },
+      nextUrl: { pathname: "/", search: "" },
       cookies: {
         get: vi.fn((name: string) =>
           name === LEGACY_SESSION_COOKIE_NAME
@@ -186,5 +199,41 @@ describe("config.matcher", () => {
     ])("excludes %s", (path) => {
       expect(regex.test(path)).toBe(false);
     });
+  });
+});
+
+describe("proxy on the login-only host", () => {
+  beforeEach(() => {
+    vi.stubEnv("LOGIN_ONLY_HOST", "login.kss-it.com");
+    nextMock.mockReturnValue(makeResponse());
+    redirectMock.mockReset();
+    redirectMock.mockReturnValue("redirect-response");
+  });
+
+  it("sends other pages to the same path on the main site", () => {
+    const result = proxy(
+      makeRequest(undefined, { host: "login.kss-it.com", path: "/news?p=2" }),
+    );
+    expect(result).toBe("redirect-response");
+    expect(redirectMock).toHaveBeenCalledWith(
+      "https://2026.kss-it.com/news?p=2",
+      308,
+    );
+  });
+
+  it("serves /login itself and slides the cookie", () => {
+    proxy(
+      makeRequest(
+        { value: "tok" },
+        { host: "login.kss-it.com", path: "/login" },
+      ),
+    );
+    expect(redirectMock).not.toHaveBeenCalled();
+    expect(nextMock).toHaveBeenCalled();
+  });
+
+  it("never redirects on the main site", () => {
+    proxy(makeRequest(undefined, { host: "2026.kss-it.com", path: "/news" }));
+    expect(redirectMock).not.toHaveBeenCalled();
   });
 });
