@@ -106,7 +106,9 @@ The browser sends a file in 8 MiB pieces (nginx accepts 25 MiB per request):
 3. The last piece turns the video `queued` for the worker (step 4b).
 
 An upload nobody sent a piece to for 24 hours is deleted the next time anyone
-starts one. Files live under `VIDEO_STORAGE_DIR`; with it unset, and always in
+starts one, and so is any upload file over an hour old with no `videos` row
+(left behind if deleting a file failed). A new upload's file is created
+before its row, so a row is never visible without its file. Files live under `VIDEO_STORAGE_DIR`; with it unset, and always in
 PR previews, uploading is switched off and the pages say so.
 
 ## Protection model

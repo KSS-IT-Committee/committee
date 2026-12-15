@@ -20,6 +20,12 @@ export const MIN_FREE_DISK_BYTES = 40 * GIB;
 /** An upload nobody touched for this long is abandoned and removed. */
 export const ABANDONED_UPLOAD_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * An upload file with no video row is deleted once it is this old. The grace
+ * covers the moment between creating a new upload's file and its row.
+ */
+export const ORPHAN_FILE_GRACE_MS = 60 * 60 * 1000;
+
 /** videos.title is varchar(200). */
 export const MAX_TITLE_LENGTH = 200;
 

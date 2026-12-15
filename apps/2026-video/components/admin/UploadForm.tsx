@@ -39,7 +39,10 @@ export function UploadForm({ labels }: { labels: Label[] }) {
   const [sent, setSent] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
   const chunkBytes = useRef(0);
-  const stopped = useRef(false);
+  // Each transfer (start or resume) takes a new number; cancelling or
+  // starting another bumps it, and a transfer whose number is stale stops at
+  // its next step instead of acting on an upload that has moved on.
+  const run = useRef(0);
 
   const busy = phase.kind === "starting" || phase.kind === "uploading";
 
@@ -51,72 +54,99 @@ export function UploadForm({ labels }: { labels: Label[] }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [busy, phase.kind]);
 
+  /** Where the server's copy ends, or null if it can't be asked. */
   async function serverOffset(id: string): Promise<number | null> {
-    const res = await fetch(`/api/uploads/${id}`, { cache: "no-store" });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { receivedBytes: number };
-    return body.receivedBytes;
+    try {
+      const res = await fetch(`/api/uploads/${id}`, { cache: "no-store" });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { receivedBytes?: unknown };
+      return typeof body.receivedBytes === "number" ? body.receivedBytes : null;
+    } catch {
+      return null;
+    }
   }
 
-  async function send(id: string, picked: File, from: number) {
+  /** One piece; the server's reply, or null if it never fully arrived. */
+  async function putPiece(
+    id: string,
+    offset: number,
+    piece: Blob,
+  ): Promise<{
+    status: number;
+    body: { receivedBytes?: number; status?: string };
+  } | null> {
+    try {
+      const res = await fetch(`/api/uploads/${id}?offset=${offset}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: piece,
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        receivedBytes?: number;
+        status?: string;
+      };
+      return { status: res.status, body };
+    } catch {
+      return null;
+    }
+  }
+
+  async function send(token: number, id: string, picked: File, from: number) {
+    const alive = () => run.current === token;
     setPhase({ kind: "uploading", id });
     let offset = from;
     let failures = 0;
     while (offset < picked.size) {
-      if (stopped.current) return;
       const end = Math.min(offset + chunkBytes.current, picked.size);
-      let res: Response | null = null;
-      try {
-        res = await fetch(`/api/uploads/${id}?offset=${offset}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/octet-stream" },
-          body: picked.slice(offset, end),
-        });
-      } catch {
-        res = null;
-      }
-      if (stopped.current) return;
+      const reply = await putPiece(id, offset, picked.slice(offset, end));
+      if (!alive()) return;
 
-      if (res?.ok) {
-        const body = (await res.json()) as { receivedBytes: number };
-        offset = body.receivedBytes;
+      const received = reply?.body.receivedBytes;
+      if (reply?.status === 200 && typeof received === "number") {
+        offset = received;
         setSent(offset);
         failures = 0;
         continue;
       }
-      if (res?.status === 404) {
+      if (reply?.status === 404) {
+        run.current += 1;
         setPhase({ kind: "cancelled" });
         setMessage("このアップロードはサーバー側で削除されました");
         return;
       }
-      if (res?.status === 409) {
-        const body = (await res.json()) as {
-          receivedBytes?: number;
-          status?: string;
-        };
-        if (body.status && body.status !== "uploading") break;
-        if (typeof body.receivedBytes === "number") {
-          offset = body.receivedBytes;
+      if (reply?.status === 409) {
+        if (reply.body.status && reply.body.status !== "uploading") break;
+        if (typeof received === "number") {
+          offset = received;
           setSent(offset);
           continue;
         }
       }
 
+      // Failed, or the reply was lost: wait, then ask the server where its
+      // copy ends, so a piece it did store isn't sent (or counted) twice.
       failures += 1;
       if (failures >= RETRIES_BEFORE_PAUSE) {
         setPhase({
           kind: "paused",
           id,
-          reason: res
-            ? `サーバーがエラーを返しました（${res.status}）`
-            : "通信が切れました",
+          reason:
+            reply && reply.status !== 200
+              ? `サーバーがエラーを返しました（${reply.status}）`
+              : "通信が切れました",
         });
         return;
       }
       await sleep(Math.min(30_000, 1000 * 2 ** failures));
-      const resumeAt = await serverOffset(id).catch(() => null);
-      if (resumeAt !== null) offset = resumeAt;
+      if (!alive()) return;
+      const resumeAt = await serverOffset(id);
+      if (!alive()) return;
+      if (resumeAt !== null) {
+        offset = resumeAt;
+        setSent(offset);
+      }
     }
+    if (!alive()) return;
     setSent(picked.size);
     setPhase({ kind: "done", id });
   }
@@ -126,9 +156,9 @@ export function UploadForm({ labels }: { labels: Label[] }) {
     if (!file || busy) return;
     const formData = new FormData(event.currentTarget);
     const labelIds = formData.getAll("labelIds").map((value) => Number(value));
+    const token = ++run.current;
     setMessage(null);
     setSent(0);
-    stopped.current = false;
     setPhase({ kind: "starting" });
     let result;
     try {
@@ -144,36 +174,53 @@ export function UploadForm({ labels }: { labels: Label[] }) {
         message: "サーバーに接続できませんでした",
       };
     }
+    if (run.current !== token) return;
     if (!result.ok) {
       setPhase({ kind: "idle" });
       setMessage(result.message);
       return;
     }
     chunkBytes.current = result.chunkBytes;
-    await send(result.id, file, 0);
+    await send(token, result.id, file, 0);
   }
 
   async function resume() {
     if (phase.kind !== "paused" || !file) return;
     const id = phase.id;
+    const token = ++run.current;
     setMessage(null);
-    const from = await serverOffset(id).catch(() => null);
+    const from = await serverOffset(id);
+    if (run.current !== token) return;
     if (from === null) {
       setMessage(
         "サーバーに接続できません。少し待ってからもう一度押してください",
       );
       return;
     }
-    stopped.current = false;
-    await send(id, file, from);
+    await send(token, id, file, from);
   }
 
   async function cancel() {
     if (phase.kind !== "uploading" && phase.kind !== "paused") return;
-    stopped.current = true;
-    const result = await cancelUpload(phase.id).catch(() => null);
-    setPhase({ kind: "cancelled" });
-    setMessage(result?.message ?? "中止しました（サーバーへの連絡に失敗）");
+    const id = phase.id;
+    // Stop sending right away, whatever the server says.
+    run.current += 1;
+    const result = await cancelUpload(id).catch(() => null);
+    if (result?.ok) {
+      setPhase({ kind: "cancelled" });
+      setMessage(result.message);
+      return;
+    }
+    // Keep the id so 中止 can be pressed again (or the upload resumed).
+    setPhase({
+      kind: "paused",
+      id,
+      reason: "中止できませんでした",
+    });
+    setMessage(
+      result?.message ??
+        "サーバーに接続できず、中止できませんでした。もう一度押してください",
+    );
   }
 
   const total = file?.size ?? 0;

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { mkdir, rm, statfs } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -62,6 +62,31 @@ export async function ensureUploadsDir(dir: string): Promise<void> {
 export async function freeDiskBytes(dir: string): Promise<number> {
   const stats = await statfs(dir);
   return stats.bavail * stats.bsize;
+}
+
+/** Every upload file with its video id and last change, for cleanups. */
+export async function listUploadFiles(
+  dir: string,
+): Promise<{ id: string; modifiedMs: number }[]> {
+  const folder = uploadsDir(dir);
+  let names: string[];
+  try {
+    names = await readdir(folder);
+  } catch {
+    return [];
+  }
+  const files: { id: string; modifiedMs: number }[] = [];
+  for (const name of names) {
+    const id = name.endsWith(".part") ? name.slice(0, -".part".length) : "";
+    if (!UUID.test(id)) continue;
+    try {
+      const info = await stat(path.join(folder, name));
+      files.push({ id, modifiedMs: info.mtimeMs });
+    } catch {
+      // Removed meanwhile.
+    }
+  }
+  return files;
 }
 
 /** Remove everything stored for a video; missing files are fine. */

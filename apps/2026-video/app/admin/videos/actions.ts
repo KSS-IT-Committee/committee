@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
@@ -13,6 +14,7 @@ import { isUuid, pendingUploadBytes, quotaUsedBytes } from "@/lib/admin-data";
 import {
   ensureUploadsDir,
   freeDiskBytes,
+  listUploadFiles,
   removeVideoFiles,
   storageState,
   uploadPath,
@@ -20,13 +22,14 @@ import {
 import {
   ABANDONED_UPLOAD_MS,
   cleanOriginalName,
+  ORPHAN_FILE_GRACE_MS,
   parseLabelIds,
   parseTitle,
   parseUploadSize,
   UPLOAD_CHUNK_BYTES,
   uploadRefusal,
 } from "@/lib/upload-rules";
-import { videoDb } from "@/lib/video-db";
+import { videoDb, type VideoExecutor } from "@/lib/video-db";
 
 /*
  * Uploader-only video management. Like app/admin/actions.ts, every action
@@ -49,13 +52,20 @@ function refresh(): void {
   revalidatePath("/admin", "layout");
 }
 
-/** Labels that exist among `ids`; the rest were deleted meanwhile. */
-async function existingLabelIds(ids: number[]): Promise<number[]> {
+/**
+ * Labels that exist among `ids`, locked (FOR KEY SHARE) until the transaction
+ * ends so none can be deleted before the caller inserts its video_labels.
+ */
+async function lockExistingLabels(
+  tx: VideoExecutor,
+  ids: number[],
+): Promise<number[]> {
   if (ids.length === 0) return [];
-  const rows = await videoDb
+  const rows = await tx
     .select({ id: labels.id })
     .from(labels)
-    .where(inArray(labels.id, ids));
+    .where(inArray(labels.id, ids))
+    .for("key share");
   return rows.map((row) => row.id);
 }
 
@@ -70,6 +80,36 @@ async function removeAbandonedUploads(dir: string): Promise<void> {
     .where(and(eq(videos.status, "uploading"), lt(videos.updatedAt, cutoff)))
     .returning({ id: videos.id });
   await Promise.all(gone.map((video) => removeVideoFiles(dir, video.id)));
+}
+
+/**
+ * Delete upload files that no video row points at. Deleting a row and then
+ * its file are two steps, so a failed or interrupted removal (or a deletion
+ * while storage was switched off) can leave a file behind; this finds it
+ * later. Young files are skipped: startUpload creates the file just before
+ * its row.
+ */
+async function removeOrphanUploadFiles(dir: string): Promise<void> {
+  const cutoff = Date.now() - ORPHAN_FILE_GRACE_MS;
+  const old = (await listUploadFiles(dir)).filter(
+    (file) => file.modifiedMs < cutoff,
+  );
+  if (old.length === 0) return;
+  const rows = await videoDb
+    .select({ id: videos.id })
+    .from(videos)
+    .where(
+      inArray(
+        videos.id,
+        old.map((file) => file.id),
+      ),
+    );
+  const live = new Set(rows.map((row) => row.id));
+  await Promise.all(
+    old
+      .filter((file) => !live.has(file.id))
+      .map((file) => removeVideoFiles(dir, file.id)),
+  );
 }
 
 export type StartUploadInput = {
@@ -104,23 +144,62 @@ export async function startUpload(
 
   await ensureUploadsDir(storage.dir);
   await removeAbandonedUploads(storage.dir);
+  await removeOrphanUploadFiles(storage.dir);
 
-  const outcome = await videoDb.transaction(async (tx) => {
+  // The file exists before its row, so nobody can see (and delete) the row
+  // while the file is still to be created. "wx": never an existing file.
+  const id = randomUUID();
+  const file = await open(uploadPath(storage.dir, id), "wx", 0o600);
+  await file.close();
+
+  let outcome;
+  try {
+    outcome = await reserveUpload(id, viewer.username, {
+      title: title.value,
+      labelIds: labelIds.value,
+      originalName,
+      size: size.value,
+      dir: storage.dir,
+    });
+  } catch (error) {
+    await removeVideoFiles(storage.dir, id);
+    throw error;
+  }
+  if (!outcome.ok) {
+    await removeVideoFiles(storage.dir, id);
+    return outcome;
+  }
+  refresh();
+  return { ok: true, id, chunkBytes: UPLOAD_CHUNK_BYTES };
+}
+
+/**
+ * Check the uploader's quota, the pending budget and free disk, and insert
+ * the video row, all under one lock so two uploads started at once can't
+ * both claim the same room.
+ */
+async function reserveUpload(
+  id: string,
+  username: string,
+  upload: {
+    title: string;
+    labelIds: number[];
+    originalName: string;
+    size: number;
+    dir: string;
+  },
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  return videoDb.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${UPLOAD_START_LOCK})`);
 
     const [uploader] = await tx
       .select({ quotaBytes: uploaders.quotaBytes })
       .from(uploaders)
-      .where(eq(uploaders.username, viewer.username));
+      .where(eq(uploaders.username, username));
     if (!uploader) return { ok: false as const, message: NOT_ALLOWED };
 
-    const known = labelIds.value.length
-      ? await tx
-          .select({ id: labels.id })
-          .from(labels)
-          .where(inArray(labels.id, labelIds.value))
-      : [];
-    if (known.length !== labelIds.value.length) {
+    const known = await lockExistingLabels(tx, upload.labelIds);
+    if (known.length !== upload.labelIds.length) {
       return {
         ok: false as const,
         message:
@@ -128,13 +207,13 @@ export async function startUpload(
       };
     }
 
-    const [usedBytes, pending, freeBytes] = await Promise.all([
-      quotaUsedBytes(viewer.username, tx),
-      pendingUploadBytes(tx),
-      freeDiskBytes(storage.dir),
-    ]);
+    // In this order: free disk is sampled after the pending totals, so bytes
+    // that arrive in between are counted at most twice, never missed.
+    const usedBytes = await quotaUsedBytes(username, tx);
+    const pending = await pendingUploadBytes(tx);
+    const freeBytes = await freeDiskBytes(upload.dir);
     const refusal = uploadRefusal({
-      size: size.value,
+      size: upload.size,
       quotaBytes: uploader.quotaBytes,
       usedBytes,
       pendingBytes: pending.pendingBytes,
@@ -143,36 +222,20 @@ export async function startUpload(
     });
     if (refusal) return { ok: false as const, message: refusal };
 
-    const [video] = await tx
-      .insert(videos)
-      .values({
-        title: title.value,
-        uploadedBy: viewer.username,
-        originalName,
-        uploadBytes: size.value,
-      })
-      .returning({ id: videos.id });
-    if (labelIds.value.length > 0) {
+    await tx.insert(videos).values({
+      id,
+      title: upload.title,
+      uploadedBy: username,
+      originalName: upload.originalName,
+      uploadBytes: upload.size,
+    });
+    if (upload.labelIds.length > 0) {
       await tx
         .insert(videoLabels)
-        .values(
-          labelIds.value.map((labelId) => ({ videoId: video.id, labelId })),
-        );
+        .values(upload.labelIds.map((labelId) => ({ videoId: id, labelId })));
     }
-    return { ok: true as const, id: video.id };
+    return { ok: true as const };
   });
-  if (!outcome.ok) return outcome;
-
-  try {
-    // "wx": a fresh file, never an existing one.
-    const file = await open(uploadPath(storage.dir, outcome.id), "wx", 0o600);
-    await file.close();
-  } catch (error) {
-    await videoDb.delete(videos).where(eq(videos.id, outcome.id));
-    throw error;
-  }
-  refresh();
-  return { ok: true, id: outcome.id, chunkBytes: UPLOAD_CHUNK_BYTES };
 }
 
 /**
@@ -185,7 +248,8 @@ async function removeVideo(id: string): Promise<boolean> {
     .where(eq(videos.id, id))
     .returning({ id: videos.id });
   if (!gone) return false;
-  // The id read back from the database, not the caller's.
+  // The id read back from the database, not the caller's. If this removal
+  // fails (or storage is off), removeOrphanUploadFiles deletes the file later.
   const storage = storageState();
   if (storage.enabled) await removeVideoFiles(storage.dir, gone.id);
   return true;
@@ -233,10 +297,9 @@ export async function updateVideo(
     formData.getAll("labelIds").map((value) => Number(value)),
   );
   if (!labelIds.ok) return { ok: false, message: labelIds.error };
-  // Labels deleted while the form was open are skipped, not an error.
-  const keep = await existingLabelIds(labelIds.value);
-
   const found = await videoDb.transaction(async (tx) => {
+    // Labels deleted while the form was open are skipped, not an error.
+    const keep = await lockExistingLabels(tx, labelIds.value);
     const updated = await tx
       .update(videos)
       .set({ title: title.value, updatedAt: new Date() })

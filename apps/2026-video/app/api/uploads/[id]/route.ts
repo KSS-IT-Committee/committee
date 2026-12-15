@@ -135,12 +135,29 @@ export async function PUT(request: Request, { params }: Context) {
   try {
     // The id read back from the database, not the URL's.
     file = await open(uploadPath(storage.dir, video.id), "r+");
-  } catch {
+  } catch (error) {
     // Cancelled meanwhile: the row and file are gone.
-    return notFound();
+    if ((error as { code?: unknown }).code === "ENOENT") return notFound();
+    // Anything else may pass (permissions, disk): let the browser retry.
+    return json({ error: "storage unavailable" }, 503);
   }
   try {
-    await file.write(chunk, 0, chunk.byteLength, offset);
+    // write() may write less than asked (e.g. the disk filled up); keep going
+    // until the whole piece is on disk, and only then count it.
+    let written = 0;
+    while (written < chunk.byteLength) {
+      const { bytesWritten } = await file.write(
+        chunk,
+        written,
+        chunk.byteLength - written,
+        offset + written,
+      );
+      if (bytesWritten <= 0) throw new Error("write made no progress");
+      written += bytesWritten;
+    }
+  } catch {
+    // receivedBytes is unchanged, so the browser retries this piece.
+    return json({ error: "write failed" }, 503);
   } finally {
     await file.close();
   }
