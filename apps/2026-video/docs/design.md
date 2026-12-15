@@ -6,7 +6,7 @@ contract the code follows; change it here first.
 ## Who can do what
 
 - **Login:** the shared event login: the `kss_auth` cookie on `kss-it.com`,
-  login page on `2026.kss-it.com/login`. Served at `video.kss-it.com`.
+  login page on `login.kss-it.com/login`. Served at `video.kss-it.com`.
   The app never shows its own login form.
 - **Viewers:** a logged-in user may watch a video when they share at least
   one **label** with it. Labels live in this app's own `video` database; one

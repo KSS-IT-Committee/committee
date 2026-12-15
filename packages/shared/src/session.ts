@@ -67,7 +67,7 @@ function isPreviewRuntime(): boolean {
 }
 
 // Base URL of the auth host a preview delegates to. Defaults to LOGIN_ORIGIN
-// (https://2026.kss-it.com, production event-week-top), else the cookie domain.
+// (https://login.kss-it.com, production event-week-top), else the cookie domain.
 // PREVIEW_AUTH_HOST overrides it with an in-cluster address (e.g.
 // http://<event-week-top-container>:3000) when a preview container can't hairpin
 // back out to nginx for its own public domain; http is acceptable there because
