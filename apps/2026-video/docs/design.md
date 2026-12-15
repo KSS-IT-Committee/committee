@@ -103,13 +103,96 @@ The browser sends a file in 8 MiB pieces (nginx accepts 25 MiB per request):
    also how the page resumes after a dropped connection (same tab only). Only
    the uploader who started it may send; others get 404. The proxy skips this
    path, since Next buffers a request body in memory for the proxy.
-3. The last piece turns the video `queued` for the worker (step 4b).
+3. The last piece turns the video `queued` for the conversion worker.
 
 An upload nobody sent a piece to for 24 hours is deleted the next time anyone
-starts one, and so is any upload file over an hour old with no `videos` row
-(left behind if deleting a file failed). A new upload's file is created
-before its row, so a row is never visible without its file. Files live under `VIDEO_STORAGE_DIR`; with it unset, and always in
+starts one. The same sweep deletes stored files over an hour old that nothing
+needs: an upload file whose video is gone, ready or failed, and a converted
+folder whose video is gone (left behind if deleting a file failed). A new
+upload's file is created before its row, so a row is never visible without
+its file. Files live under `VIDEO_STORAGE_DIR`; with it unset, and always in
 PR previews, uploading is switched off and the pages say so.
+
+## Storage layout
+
+Under `VIDEO_STORAGE_DIR` (`/app/files` in both containers, host
+`/srv/app-files/video`), paths built only by `lib/video-layout.ts`:
+
+```
+uploads/<id>.part             upload arriving or waiting; deleted once converted
+work/<id>/<quality>/          worker scratch: PLAINTEXT pieces, deleted as they
+                              are encrypted; the whole work/ is wiped on start
+videos/.<id>.partial/         encrypted output being written (wiped on start)
+videos/<id>/<quality>/NNNNN.seg   the video: one encrypted piece per ~4 s
+```
+
+`<quality>` is the picture's shorter side (480 / 720 / 1080). Everything is
+owned by uid 1001 (app and worker), directories 0700, files 0600.
+
+## Conversion worker (`worker/`, image `2026-video/worker`)
+
+A long-running Node process in its own container (`Dockerfile.worker`: Node
+24 + Alpine's ffmpeg, uid 1001, under `tini`). It runs the TypeScript as is
+with Node's type stripping, so there is no build step: the worker and the
+code it shares with the app (`lib/video-layout.ts`, `lib/video-crypto.ts`)
+use only Node built-ins and relative `.ts` imports, no `@/` alias or
+`server-only`. Env: `VIDEO_DATABASE_URL`, `VIDEO_STORAGE_DIR` (default
+`/app/files`), `VIDEO_MASTER_KEY`, and optionally `VIDEO_WORKER_THREADS`
+(default 2; set it to the container's CPU limit). It refuses to start without
+the first three or with a master key that isn't base64 of 32 bytes.
+
+ffmpeg sizes its thread pools from the host's cores, not the container's CPU
+limit, and each thread holds frames: unpinned, a 20 s 4K60 HEVC clip peaked
+at 1.5 GiB on a 16-core test host. Decoder, filters and every encoder are
+therefore pinned to `VIDEO_WORKER_THREADS`, which brought that clip to
+~540 MiB and roughly tripled throughput (measured with `--cpus 2`).
+
+- **Queue:** every 5 s it claims the oldest `queued` video with
+  `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED LIMIT 1)`, setting
+  `converting` and counting `attempts`. One video at a time. Only one worker
+  runs, so on start anything still `converting` was interrupted: it goes back
+  to `queued`, and `work/` and partial output are wiped. A stop (SIGTERM, e.g.
+  a redeploy) kills ffmpeg and requeues the video without counting the try.
+- **Probe:** `ffprobe`; no readable file or no video stream → `failed` at
+  once with a Japanese reason (no retries). Phone videos' rotation is honoured
+  (sizes are measured as displayed).
+- **Encode:** one `nice -n 19 ffmpeg` run decodes once and writes every size:
+  480p / 720p / 1080p, skipping sizes above the source (a source under 480
+  keeps its own size, rounded to even), libx264 veryfast CRF 22 with a
+  bitrate cap per size (1.5 / 3 / 6 Mbit/s), High profile, yuv420p, AAC 128k
+  stereo, metadata stripped. Keyframes are forced every 4 s and scene-cut
+  keyframes are off, and the segment muxer cuts at those keyframes, so every
+  piece is ~4 s and decodes on its own.
+- **Piece format: MPEG-TS.** Each piece is a complete, self-contained file
+  (no shared init segment), so step 5 can hand one piece to ffmpeg, burn the
+  watermark in and send the result without touching its neighbours, and an
+  encrypted piece maps 1:1 to a fetchable chunk. Timestamps run on across
+  pieces, so pieces played in order line up. For MSE playback the browser
+  side transmuxes TS to fMP4 (e.g. mux.js) or step 5's re-encode emits fMP4;
+  either way the stored form stays the simple one. The overhead of TS over
+  fMP4 (~2–5%) is accepted for that.
+- **Encryption** (`lib/video-crypto.ts`): each video gets a random 32-byte
+  data key, stored in `videos.wrapped_key` AES-256-GCM-encrypted with
+  `VIDEO_MASTER_KEY` (additional data: the video id). Each piece is
+  AES-256-GCM-encrypted with the data key and a fresh random 12-byte nonce;
+  the additional data is `kss-video:segment:<id>:<quality>:<n>`, so a piece
+  moved to another video, size or position fails to open. File layout:
+  `nonce(12) | ciphertext | tag(16)`. Plaintext exists only in `work/<id>`,
+  and each plain piece is deleted as soon as it is encrypted.
+- **Result:** `videos.renditions` (jsonb) lists each size with its width,
+  height, encrypted bytes and the duration of every piece, in order;
+  `duration_seconds`, `stored_bytes` (encrypted bytes on disk, which is what
+  the quota counts), `converted_at`. The output is written to
+  `videos/.<id>.partial/`, renamed to `videos/<id>/`, and only then
+  `UPDATE … SET status = 'ready' WHERE status = 'converting' RETURNING`; the
+  upload is deleted after that.
+- **Failures:** an error is retried (back to `queued`) up to 3 attempts, then
+  `failed` with the reason. A failed video keeps nothing on disk and counts
+  nothing against the quota.
+- **Deleted while converting:** the worker checks every 5 s and kills
+  ffmpeg if the row is gone; the final update matches nothing either way, and
+  the worker deletes everything it wrote. The app's delete also removes
+  `videos/<id>/` and partial output.
 
 ## Protection model
 
@@ -150,7 +233,8 @@ traceable. Everything else slows casual copying down or makes it visible.
 - Viewers choose 480p / 720p (default) / 1080p; no automatic switching.
 - The original upload is deleted after conversion.
 - Encoding runs in a separate worker container (queue in Postgres), so app
-  deploys do not interrupt it and CPU/memory limits apply to it alone.
+  deploys do not interrupt it and CPU/memory limits apply to it alone
+  (planned: 2 CPUs, 1.5 GiB).
 
 ## Storage budget (first numbers, to be revisited)
 

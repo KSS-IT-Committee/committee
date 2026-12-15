@@ -7,7 +7,7 @@ import { ActionForm } from "@/components/admin/ActionForm";
 import { uploaderOrNotFound } from "@/lib/access";
 import { allLabels, getVideo } from "@/lib/admin-data";
 import { formatSize } from "@/lib/admin-input";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatDuration, formatQualities } from "@/lib/format";
 import { MAX_TITLE_LENGTH } from "@/lib/upload-rules";
 import { VIDEO_STATUS_TEXT } from "@/lib/video-status";
 
@@ -41,14 +41,29 @@ export default async function VideoPage({
           {VIDEO_STATUS_TEXT[video.status]}
           {video.status === "uploading" &&
             `（${formatSize(video.receivedBytes)} / ${formatSize(video.uploadBytes)}）`}
-          {video.error && `: ${video.error}`}
         </dd>
+        {video.status === "failed" && video.error && (
+          <>
+            <dt className="text-neutral-500">失敗の理由</dt>
+            <dd className="break-all text-red-700 dark:text-red-400">
+              {video.error}
+            </dd>
+          </>
+        )}
         <dt className="text-neutral-500">元のファイル</dt>
         <dd className="break-all">
           {video.originalName}（{formatSize(video.uploadBytes)}）
         </dd>
         {video.status === "ready" && (
           <>
+            <dt className="text-neutral-500">長さ</dt>
+            <dd>
+              {video.durationSeconds === null
+                ? "—"
+                : formatDuration(video.durationSeconds)}
+            </dd>
+            <dt className="text-neutral-500">画質</dt>
+            <dd>{formatQualities(video.qualities)}</dd>
             <dt className="text-neutral-500">変換後</dt>
             <dd>{formatSize(video.storedBytes)}</dd>
           </>

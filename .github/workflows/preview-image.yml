@@ -5,6 +5,8 @@ name: Preview Image
 #
 #   ghcr.io/kss-it-committee/committee/<app>/preview
 #   ghcr.io/kss-it-committee/committee/2026-chorus/migrator   (apps/2026-chorus)
+#   ghcr.io/kss-it-committee/committee/2026-video/migrator    (apps/2026-video)
+#   ghcr.io/kss-it-committee/committee/2026-video/worker      (apps/2026-video)
 #   ghcr.io/kss-it-committee/committee/db/migrator       (packages/db)
 #
 # Tags (same contract the per-app repos had):

@@ -2,8 +2,10 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   check,
+  doublePrecision,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -13,6 +15,8 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+
+import type { StoredRendition } from "../lib/video-layout";
 
 /**
  * Schema of this app's own `video` database. It is NOT `appdata`: logins and
@@ -133,6 +137,19 @@ export const videos = pgTable(
       .notNull(),
     // When the last piece arrived.
     uploadedAt: timestamp("uploaded_at", { withTimezone: true }),
+    // Conversion (worker/): how many times it was started, when the current
+    // or last one began, and when it finished.
+    attempts: integer("attempts").notNull().default(0),
+    conversionStartedAt: timestamp("conversion_started_at", {
+      withTimezone: true,
+    }),
+    convertedAt: timestamp("converted_at", { withTimezone: true }),
+    // Filled in once ready.
+    durationSeconds: doublePrecision("duration_seconds"),
+    renditions: jsonb("renditions").$type<StoredRendition[]>(),
+    // The video's data key, encrypted with VIDEO_MASTER_KEY
+    // (lib/video-crypto.ts). Useless without the master key.
+    wrappedKey: text("wrapped_key"),
   },
   (table) => [
     index("videos_uploaded_by_idx").on(table.uploadedBy),

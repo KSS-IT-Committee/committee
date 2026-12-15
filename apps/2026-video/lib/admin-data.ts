@@ -177,6 +177,9 @@ export type VideoRow = {
   storedBytes: number;
   error: string | null;
   createdAt: Date;
+  durationSeconds: number | null;
+  /** The converted sizes (480, 720, 1080…); empty until ready. */
+  qualities: number[];
   labels: { id: number; name: string }[];
 };
 
@@ -191,11 +194,15 @@ const VIDEO_COLUMNS = {
   storedBytes: videos.storedBytes,
   error: videos.error,
   createdAt: videos.createdAt,
+  durationSeconds: videos.durationSeconds,
+  renditions: videos.renditions,
 };
 
-async function withLabels(
-  rows: Omit<VideoRow, "labels">[],
-): Promise<VideoRow[]> {
+type VideoColumns = Omit<VideoRow, "labels" | "qualities"> & {
+  renditions: { quality: number }[] | null;
+};
+
+async function withLabels(rows: VideoColumns[]): Promise<VideoRow[]> {
   if (rows.length === 0) return [];
   const links = await videoDb
     .select({
@@ -212,8 +219,9 @@ async function withLabels(
       ),
     )
     .orderBy(asc(labels.name));
-  return rows.map((row) => ({
+  return rows.map(({ renditions, ...row }) => ({
     ...row,
+    qualities: (renditions ?? []).map((r) => r.quality),
     labels: links
       .filter((link) => link.videoId === row.id)
       .map(({ id, name }) => ({ id, name })),
