@@ -12,8 +12,9 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   // Skip Next.js internals and obvious static assets; pages and server
-  // actions are what should slide the session.
+  // actions are what should slide the session. Upload pieces skip it too:
+  // Next buffers a request's body in memory for the proxy, and they are big.
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|sitemap.xml|robots.txt).*)",
+    "/((?!_next/static|_next/image|favicon.ico|sitemap.xml|robots.txt|api/uploads/).*)",
   ],
 };

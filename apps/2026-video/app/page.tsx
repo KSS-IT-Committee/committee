@@ -26,6 +26,9 @@ export default async function Home() {
       </p>
       {viewer.isUploader && (
         <nav className="flex gap-4">
+          <Link href="/admin/videos" className="underline">
+            動画の管理
+          </Link>
           <Link href="/admin/labels" className="underline">
             ラベルの管理
           </Link>

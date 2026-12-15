@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   formatGib,
+  formatSize,
   GIB,
   parseId,
   parseLabelName,
@@ -102,5 +103,13 @@ describe("formatGib", () => {
     expect(formatGib(10 * GIB)).toBe("10 GiB");
     expect(formatGib(12.5 * GIB)).toBe("12.5 GiB");
     expect(formatGib(GIB / 3)).toBe("0.33 GiB");
+  });
+});
+
+describe("formatSize", () => {
+  it("uses MiB under a GiB and GiB from there", () => {
+    expect(formatSize(20 * 1024 * 1024 + 12345)).toBe("20 MiB");
+    expect(formatSize(GIB - 1)).toBe("1024 MiB");
+    expect(formatSize(GIB)).toBe("1 GiB");
   });
 });

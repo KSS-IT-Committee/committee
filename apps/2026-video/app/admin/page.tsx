@@ -4,5 +4,5 @@ import { uploaderOrNotFound } from "@/lib/access";
 
 export default async function AdminIndex() {
   await uploaderOrNotFound();
-  redirect("/admin/labels");
+  redirect("/admin/videos");
 }

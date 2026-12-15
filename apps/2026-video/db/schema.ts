@@ -4,10 +4,13 @@ import {
   check,
   index,
   integer,
+  pgEnum,
   pgTable,
   primaryKey,
   serial,
+  text,
   timestamp,
+  uuid,
   varchar,
 } from "drizzle-orm/pg-core";
 
@@ -76,5 +79,86 @@ export const uploaders = pgTable(
   },
   (table) => [
     check("uploaders_quota_non_negative", sql`${table.quotaBytes} >= 0`),
+  ],
+);
+
+/**
+ * Where a video is in its life:
+ * - `uploading`: the browser is still sending pieces (receivedBytes grows).
+ * - `queued`: the whole file has arrived and waits for the worker.
+ * - `converting`: the worker is making the 480p/720p/1080p versions.
+ * - `ready`: converted and encrypted; the original upload is gone.
+ * - `failed`: conversion failed (see `error`); nothing is kept on disk.
+ */
+export const videoStatus = pgEnum("video_status", [
+  "uploading",
+  "queued",
+  "converting",
+  "ready",
+  "failed",
+]);
+
+/**
+ * Uploaded videos. The id is random (it will appear in URLs). Quotas count a
+ * video at `uploadBytes` until it is ready, then at `storedBytes`, and failed
+ * videos at nothing (docs/design.md).
+ */
+export const videos = pgTable(
+  "videos",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: varchar("title", { length: 200 }).notNull(),
+    // The uploader whose quota the video counts against. Not a foreign key:
+    // the video stays (and keeps counting) if they stop being an uploader.
+    uploadedBy: varchar("uploaded_by", { length: 32 }).notNull(),
+    status: videoStatus("status").notNull().default("uploading"),
+    // Name of the file the uploader picked; shown to uploaders only.
+    originalName: varchar("original_name", { length: 255 }).notNull(),
+    // Size declared when the upload started; every piece is checked against it.
+    uploadBytes: bigint("upload_bytes", { mode: "number" }).notNull(),
+    receivedBytes: bigint("received_bytes", { mode: "number" })
+      .notNull()
+      .default(0),
+    // Size of the converted, encrypted files once ready.
+    storedBytes: bigint("stored_bytes", { mode: "number" })
+      .notNull()
+      .default(0),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    // Last time anything changed; abandoned uploads are found by it.
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    // When the last piece arrived.
+    uploadedAt: timestamp("uploaded_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("videos_uploaded_by_idx").on(table.uploadedBy),
+    index("videos_status_idx").on(table.status),
+    check(
+      "videos_received_within_upload",
+      sql`${table.receivedBytes} >= 0 and ${table.receivedBytes} <= ${table.uploadBytes}`,
+    ),
+    check("videos_upload_positive", sql`${table.uploadBytes} > 0`),
+    check("videos_stored_non_negative", sql`${table.storedBytes} >= 0`),
+  ],
+);
+
+/** Which labels may watch a video (a viewer needs one of them). */
+export const videoLabels = pgTable(
+  "video_labels",
+  {
+    videoId: uuid("video_id")
+      .notNull()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    labelId: integer("label_id")
+      .notNull()
+      .references(() => labels.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.videoId, table.labelId] }),
+    index("video_labels_label_id_idx").on(table.labelId),
   ],
 );

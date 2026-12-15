@@ -113,6 +113,14 @@ export function parseQuotaGib(
   return { ok: true, value: Math.round(gib * GIB) };
 }
 
+/** A file size for display: MiB under 1 GiB ("20 MiB"), GiB above. */
+export function formatSize(bytes: number): string {
+  if (bytes < GIB) {
+    return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MiB`;
+  }
+  return formatGib(bytes);
+}
+
 /** Bytes as GiB for display: "10 GiB", "12.5 GiB", "0.01 GiB". */
 export function formatGib(bytes: number): string {
   const gib = Math.round((bytes / GIB) * 100) / 100;

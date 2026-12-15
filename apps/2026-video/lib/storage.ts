@@ -1,0 +1,61 @@
+import "server-only";
+
+import { mkdir, rm, statfs } from "node:fs/promises";
+import path from "node:path";
+
+/**
+ * Video files on disk, under VIDEO_STORAGE_DIR (a host folder the deploy
+ * mounts into the app and, later, the worker container):
+ *
+ *   uploads/<video id>.part   an upload still arriving, or waiting for the
+ *                             worker; deleted once converted
+ *
+ * Uploads are off when VIDEO_STORAGE_DIR is unset, and always off in PR
+ * previews, so a preview never touches real storage.
+ */
+
+export type StorageState =
+  { enabled: true; dir: string } | { enabled: false; reason: string };
+
+export function storageState(): StorageState {
+  if (process.env.IS_PR_PREVIEW === "true") {
+    return {
+      enabled: false,
+      reason: "プレビュー環境ではアップロードできません",
+    };
+  }
+  const dir = process.env.VIDEO_STORAGE_DIR;
+  if (!dir) {
+    return {
+      enabled: false,
+      reason:
+        "保存先（VIDEO_STORAGE_DIR）が設定されていないため、まだアップロードできません",
+    };
+  }
+  return { enabled: true, dir: path.resolve(dir) };
+}
+
+function uploadsDir(dir: string): string {
+  return path.join(dir, "uploads");
+}
+
+/** Path of a video's upload file. `id` is a UUID from the database. */
+export function uploadPath(dir: string, id: string): string {
+  if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error(`bad video id: ${id}`);
+  return path.join(uploadsDir(dir), `${id}.part`);
+}
+
+export async function ensureUploadsDir(dir: string): Promise<void> {
+  await mkdir(uploadsDir(dir), { recursive: true, mode: 0o700 });
+}
+
+/** Free bytes on the storage disk, for an unprivileged writer. */
+export async function freeDiskBytes(dir: string): Promise<number> {
+  const stats = await statfs(dir);
+  return stats.bavail * stats.bsize;
+}
+
+/** Remove everything stored for a video; missing files are fine. */
+export async function removeVideoFiles(dir: string, id: string): Promise<void> {
+  await rm(uploadPath(dir, id), { force: true });
+}

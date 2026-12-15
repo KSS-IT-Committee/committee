@@ -17,6 +17,9 @@ export default async function AdminLayout({
         <Link href="/" className="underline">
           ホーム
         </Link>
+        <Link href="/admin/videos" className="underline">
+          動画
+        </Link>
         <Link href="/admin/labels" className="underline">
           ラベル
         </Link>
