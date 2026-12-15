@@ -1,4 +1,5 @@
 import { getLoginBaseUrl } from "@kss/shared/session-cookie";
+import Link from "next/link";
 
 import { LoginLink } from "@/components/LoginLink";
 import { getViewer } from "@/lib/access";
@@ -23,6 +24,16 @@ export default async function Home() {
         <span className="font-mono">{viewer.username}</span> としてログイン中
         {viewer.isUploader && "（アップローダー）"}
       </p>
+      {viewer.isUploader && (
+        <nav className="flex gap-4">
+          <Link href="/admin/labels" className="underline">
+            ラベルの管理
+          </Link>
+          <Link href="/admin/uploaders" className="underline">
+            アップローダーの管理
+          </Link>
+        </nav>
+      )}
       {viewer.labels.length > 0 ? (
         <div>
           <h2 className="font-semibold">あなたのラベル</h2>
