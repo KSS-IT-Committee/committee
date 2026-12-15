@@ -3,7 +3,10 @@ import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
+  decryptBlob,
   decryptSegment,
+  deriveKey,
+  encryptBlob,
   encryptSegment,
   newDataKey,
   parseMasterKey,
@@ -94,5 +97,23 @@ describe("segments", () => {
       expect(() => decryptSegment(key, aad, tampered)).toThrow();
     }
     expect(() => decryptSegment(key, aad, sealed.subarray(0, 10))).toThrow();
+  });
+});
+
+describe("derived keys and blobs", () => {
+  const master = randomBytes(32);
+  it("derive a different key per purpose", () => {
+    expect(deriveKey(master, "a")).toHaveLength(32);
+    expect(deriveKey(master, "a")).toEqual(deriveKey(master, "a"));
+    expect(deriveKey(master, "a")).not.toEqual(deriveKey(master, "b"));
+  });
+  it("open only with the same key and additional data", () => {
+    const key = deriveKey(master, "cache");
+    const sealed = encryptBlob(key, "x", Buffer.from("hello"));
+    expect(decryptBlob(key, "x", sealed).toString()).toBe("hello");
+    expect(() => decryptBlob(key, "y", sealed)).toThrow();
+    expect(() =>
+      decryptBlob(deriveKey(master, "other"), "x", sealed),
+    ).toThrow();
   });
 });

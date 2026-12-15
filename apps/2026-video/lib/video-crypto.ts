@@ -12,9 +12,18 @@
  *   number, so pieces can't be swapped or reordered without failing.
  *
  * Blob layout (wrapped key and pieces alike): nonce(12) | ciphertext | tag(16).
+ *
+ * Playback (step 5) derives further keys from the master key with
+ * `deriveKey` instead of storing them: the per-viewer cache key, the
+ * piece-ticket signing key and the per-playback delivery keys.
  */
 
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  randomBytes,
+} from "node:crypto";
 
 const KEY_BYTES = 32;
 const NONCE_BYTES = 12;
@@ -104,4 +113,32 @@ export function decryptSegment(
   sealed: Buffer,
 ): Buffer {
   return open(dataKey, aad, sealed);
+}
+
+/**
+ * A 32-byte key for one purpose, derived from the master key (HMAC-SHA256),
+ * so playback needs no other secret. Different purposes give unrelated keys.
+ */
+export function deriveKey(master: Buffer, purpose: string): Buffer {
+  return createHmac("sha256", master)
+    .update(`kss-video:derive:${purpose}`)
+    .digest();
+}
+
+/**
+ * AES-256-GCM with the given additional data, in the blob layout above. Used
+ * for the per-viewer cache and for delivery to the browser, whose Web Worker
+ * opens it with WebCrypto (which expects exactly ciphertext | tag after the
+ * nonce).
+ */
+export function encryptBlob(
+  key: Buffer,
+  aad: string,
+  plaintext: Buffer,
+): Buffer {
+  return seal(key, aad, plaintext);
+}
+
+export function decryptBlob(key: Buffer, aad: string, sealed: Buffer): Buffer {
+  return open(key, aad, sealed);
 }

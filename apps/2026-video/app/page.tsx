@@ -3,6 +3,8 @@ import Link from "next/link";
 
 import { LoginLink } from "@/components/LoginLink";
 import { getViewer } from "@/lib/access";
+import { formatDuration } from "@/lib/format";
+import { listWatchable } from "@/lib/playback";
 
 export default async function Home() {
   const viewer = await getViewer();
@@ -16,6 +18,8 @@ export default async function Home() {
       </section>
     );
   }
+
+  const videoList = await listWatchable(viewer.username);
 
   return (
     <section className="space-y-4">
@@ -37,21 +41,35 @@ export default async function Home() {
           </Link>
         </nav>
       )}
-      {viewer.labels.length > 0 ? (
-        <div>
-          <h2 className="font-semibold">あなたのラベル</h2>
-          <ul className="list-disc pl-6">
-            {viewer.labels.map((label) => (
-              <li key={label.id}>{label.name}</li>
+      {videoList.length > 0 ? (
+        <div className="space-y-2">
+          <h2 className="font-semibold">見られる動画</h2>
+          <ul className="divide-y divide-neutral-200 dark:divide-neutral-800">
+            {videoList.map((video) => (
+              <li key={video.id} className="flex items-baseline gap-3 py-2">
+                <Link href={`/watch/${video.id}`} className="underline">
+                  {video.title}
+                </Link>
+                {video.durationSeconds !== null && (
+                  <span className="text-sm text-neutral-500">
+                    {formatDuration(video.durationSeconds)}
+                  </span>
+                )}
+              </li>
             ))}
           </ul>
         </div>
       ) : (
-        !viewer.isUploader && (
-          <p>
-            閲覧できる動画はまだありません。必要な場合はアップローダーに連絡してください。
-          </p>
-        )
+        <p>
+          {viewer.isUploader
+            ? "変換済みの動画はまだありません。"
+            : "閲覧できる動画はまだありません。必要な場合はアップローダーに連絡してください。"}
+        </p>
+      )}
+      {viewer.labels.length > 0 && (
+        <p className="text-sm text-neutral-500">
+          あなたのラベル: {viewer.labels.map((label) => label.name).join("、")}
+        </p>
       )}
     </section>
   );

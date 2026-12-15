@@ -46,7 +46,7 @@ uploader added a label holder or an uploader.
 | Env var              | Database               | Used for                                  | Migrated by                       |
 | -------------------- | ---------------------- | ----------------------------------------- | --------------------------------- |
 | `DATABASE_URL`       | shared `appdata`       | checking the login session (read + renew) | `packages/db` only, never here    |
-| `VIDEO_DATABASE_URL` | this app's own `video` | labels, uploaders (later videos, logs, …) | this app's migrator image (below) |
+| `VIDEO_DATABASE_URL` | this app's own `video` | labels, uploaders, videos, viewing logs   | this app's migrator image (below) |
 
 - Deploys: `Dockerfile.migrator` builds `2026-video/migrator`. The server
   (2026-server-ansible, `extra_dbs`) runs it against production on every
@@ -124,6 +124,7 @@ work/<id>/<quality>/          worker scratch: PLAINTEXT pieces, deleted as they
                               are encrypted; the whole work/ is wiped on start
 videos/.<id>.partial/         encrypted output being written (wiped on start)
 videos/<id>/<quality>/NNNNN.seg   the video: one encrypted piece per ~4 s
+cache/<id>/<viewer>/<q>-<n>-<mode>.c   a viewer's watermarked piece, encrypted
 ```
 
 `<quality>` is the picture's shorter side (480 / 720 / 1080). Everything is
@@ -167,9 +168,9 @@ therefore pinned to `VIDEO_WORKER_THREADS`, which brought that clip to
   (no shared init segment), so step 5 can hand one piece to ffmpeg, burn the
   watermark in and send the result without touching its neighbours, and an
   encrypted piece maps 1:1 to a fetchable chunk. Timestamps run on across
-  pieces, so pieces played in order line up. For MSE playback the browser
-  side transmuxes TS to fMP4 (e.g. mux.js) or step 5's re-encode emits fMP4;
-  either way the stored form stays the simple one. The overhead of TS over
+  pieces, so pieces played in order line up. Playback's watermark re-encode
+  emits fMP4 for the browser (see "Watching"), so the stored form stays the
+  simple one. The overhead of TS over
   fMP4 (~2–5%) is accepted for that.
 - **Encryption** (`lib/video-crypto.ts`): each video gets a random 32-byte
   data key, stored in `videos.wrapped_key` AES-256-GCM-encrypted with
@@ -193,6 +194,143 @@ therefore pinned to `VIDEO_WORKER_THREADS`, which brought that clip to
   ffmpeg if the row is gone; the final update matches nothing either way, and
   the worker deletes everything it wrote. The app's delete also removes
   `videos/<id>/` and partial output.
+
+## Watching (step 5a)
+
+`/` lists the videos the viewer may watch (a shared label; uploaders see
+every ready video); `/watch/<id>` plays one. Uploaders also get the same
+player as a preview on `/admin/videos/<id>`: it is a real playback, with
+their ID burned in and logged like anyone else's.
+
+**Where the watermark is made.** In the app container itself
+(`apps/2026-video/Dockerfile`: the root recipe plus Alpine's `ffmpeg` and
+`font-dejavu`), not the worker: a piece is needed within a second or two of
+the request, and a queue round trip through Postgres would add to that. At
+most **3 encoders** run per container (`Slots` in `lib/play-plan.ts`); a
+request waits up to 20 s for one, then gets 503 and the player retries.
+Each encoder is `nice -n 10`, one thread (two for 1080p), decoder pinned too.
+
+**One piece, start to finish** (`GET /api/play/<playback>/piece?q&i&t`):
+
+1. Refused unless `Sec-Fetch-Site: same-origin` (a missing header is refused
+   too), the ticket `t` is valid, the logged-in user owns the playback, the
+   playback is still open, the user may still watch the video, and the piece
+   exists. Then the limits: 45 pieces a minute and 2 at once per playback.
+   Last, the piece is admitted in the database: the playback must still be
+   open (it may have been replaced meanwhile), and a 1080p piece needs a
+   **1080p reservation** (below). Only then does any cache or encoder work
+   start.
+2. The per-viewer cache is checked; on a hit the cached piece is used.
+3. Otherwise the stored piece is decrypted in memory (never written plain)
+   and piped through one `ffmpeg`: MPEG-TS in, the moving watermark drawn,
+   libx264 out (normal: veryfast CRF 23; **fast**: ultrafast CRF 28 when the
+   player has less than 20 s buffered), audio copied, fMP4 out on stdout.
+4. The result is written to the cache (encrypted, below) and sent encrypted
+   with the playback's delivery key. Every request from a logged-in user,
+   refusals included, is a row in `piece_fetches`.
+
+**1080p reservations.** At most 2 playbacks hold one. A playback holds one
+while it is open, on 1080p and seen (piece or heartbeat) within 45 s.
+Starts at 1080p and switches up to 1080p check and take a reservation under
+one Postgres advisory lock, so concurrent ones cannot overshoot; a start
+does not count the user's own playback it is about to replace. A playback
+keeps its reservation while it stays active (a paused player's heartbeats
+keep it); one silent for longer has lost it, and its next 1080p piece is
+admitted again (a heartbeat does not revive it). Switching down keeps the
+reservation until the first smaller piece is served. With no room a start
+opens at 720p with a notice, and a switch up gets 429 and the player goes
+back down.
+
+**fMP4 timing.** Each response is a self-contained fMP4 (init + one
+fragment) that keeps the stored timestamps (`-copyts -avoid_negative_ts
+disabled`, movflags `frag_keyframe+empty_moov+delay_moov+default_base_moof
++frag_discont+negative_cts_offsets`): `tfdt` carries the piece's real place
+on the timeline, so pieces can be appended in any order (seeks) and line up.
+The stored timeline starts at ~1.4 s (MPEG-TS), so the start response sends
+each size's `offset` (piece 0's start, probed once per size and remembered)
+and the player sets `timestampOffset = -offset`. `delay_moov` is needed for
+Chrome: without it the AAC config copied out of the TS is missing from the
+init segment and the append fails.
+
+**Tickets and keys** (`lib/play-token.ts`; every key is derived from
+`VIDEO_MASTER_KEY` with HMAC-SHA256 and a purpose label, nothing new to
+store):
+
+- `POST /api/play` opens a playback (`playback_sessions`) and ends the
+  user's other open playbacks (`replaced`: their next request gets 409 and
+  the old tab says why). A user's starts are serialized with an advisory
+  lock, and a partial unique index allows one open playback per user. It returns the playback id, the delivery key, a
+  ticket, and for each size its piece start times and offset.
+- A **ticket** is `<expiry>.<HMAC(playback id, expiry)>`, valid 90 s. The
+  player's heartbeat (`POST …/beat`, every 15 s, with position, buffered
+  seconds and playing state) returns a fresh one, so a copied piece URL stops
+  working within 90 s and a player that stops beating stops getting pieces.
+  A heartbeat for a playback that has ended (also one replaced while it was
+  in flight) gets 409 and no ticket.
+- The **delivery key** is `HMAC(derived key, playback id)`: a different
+  AES-256-GCM key per playback. Pieces are sent as `nonce | ciphertext | tag`
+  with additional data `kss-video:delivery:<playback>:<q>:<n>`. Only the
+  player's Web Worker (`components/player/piece-worker.ts`) holds the key and
+  the ticket; the page gets decrypted bytes for MSE. This only stops
+  off-the-shelf downloaders (as agreed): the key is in the browser.
+- The **watermark** is `<login ID> <code>`, where the code is 6 random
+  Crockford base32 characters per playback, stored on the playback and on
+  each logged fetch. Text height is 1/30 of the picture, white at 30% with a
+  30% black outline. Its position jumps every 3 s along a path seeded per
+  playback (`HMAC(derived key, playback id)`), so two viewers' copies differ.
+
+**Per-viewer cache.** `cache/<video>/<viewer>/<q>-<n>-<mode>.c`, where
+`<viewer>` is an HMAC of the login ID (no usernames on disk). Each file is
+AES-256-GCM with a key derived for the cache and additional data naming the
+video, viewer, size, piece and mode; inside, a small header records the
+watermark code burned in, which is what the log records on a cache hit. A
+hit refreshes the file's time; either mode satisfies a request. The worker
+(every 10 min, `worker/housekeeping.ts`) evicts least recently watched files
+down to 90% of `VIDEO_CACHE_BYTES` (default 25 GB) and drops the cache of
+videos that are gone or no longer ready. Deleting a video removes its cache.
+
+**Logs.** `playback_sessions` (one row per playback: user, video, code,
+size, user agent, heartbeats, last position, why it ended) and
+`piece_fetches` (one row per piece request from a logged-in user: status,
+cache hit, mode, code, bytes, time taken). The playback and video are empty
+when the request named none of the user's playbacks, and size and piece
+when they were missing or out of range (those get 400). The worker deletes rows older than 30 days. Step 6
+reads them for warnings and automatic blocks.
+
+**Player** (`components/player/`). A native `<video controls>` fed by MSE.
+It keeps 30 s buffered ahead, one request at a time, drops what is more than
+30 s behind, follows seeks, and on a size change clears the buffer and
+refetches from the playhead. Pieces are always appended whole.
+
+**Previews and setup.** Playback needs `VIDEO_STORAGE_DIR` and
+`VIDEO_MASTER_KEY`; PR previews get neither, so the player shows why it is
+off (`playbackSetup()` in `lib/playback.ts`) instead of failing.
+
+**For clips (5b).** A clip's first and last piece go through the same
+re-encode with `-ss`/`-t` added, so the trim costs nothing extra; the
+range check sits in step 1 above.
+
+## Clips (切り出し) — planned with step 5
+
+A whole video is often shared with a few people first, then parts of it with
+the people who appear in them. A clip is a time range of a converted video,
+with its own title and labels; it is not a new upload or conversion.
+
+- Stored as a row in `videos` with three additive columns: the source video,
+  start and end (seconds). Labels, listing, title edits and deletion reuse
+  what videos already have. A clip uses no disk and counts nothing against
+  any quota. Clips of clips are not allowed.
+- Viewers with a clip's labels see it as a video of its own and can play only
+  its range: the server serves only the pieces overlapping it and refuses the
+  rest. Viewers of the whole video still see the whole video.
+- Cuts are **exact to the second**: the per-viewer watermark step re-encodes
+  each piece anyway, so it also trims the first and last piece. Nothing
+  outside the range reaches a clip viewer, which matters when the boundary
+  is between two people.
+- **Any uploader** can create, edit and delete clips (as with videos).
+  Deleting a video deletes its clips; the delete button says how many.
+- Times are chosen with a preview player on the video's admin page (set
+  start / end at the current position) and can be typed as `mm:ss`.
 
 ## Protection model
 

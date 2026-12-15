@@ -4,6 +4,7 @@ import { mkdir, readdir, rm, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  cacheVideoPath,
   idFromEntry,
   partialVideoPath,
   uploadPath,
@@ -102,6 +103,7 @@ export async function removeConvertedFiles(
 ): Promise<void> {
   await rm(videoPath(dir, id), { recursive: true, force: true });
   await rm(partialVideoPath(dir, id), { recursive: true, force: true });
+  await rm(cacheVideoPath(dir, id), { recursive: true, force: true });
 }
 
 /** Remove everything stored for a video; missing files are fine. */
