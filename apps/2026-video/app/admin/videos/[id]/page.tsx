@@ -297,7 +297,11 @@ export default async function VideoPage({
           <PlaybackTable
             records={recent.records}
 
-            showVideo={!isClip && clips.length > 0}
+            // Shown when any row is of a clip (deleted ones included), so
+            // each row says what was played.
+            showVideo={recent.records.some(
+              (record) => (record.playedVideoId ?? record.videoId) !== video.id,
+            )}
           />
         )}
         <Link

@@ -13,6 +13,14 @@ import { isVideoId } from "@/lib/video-layout";
  */
 
 export const RECORDS_PER_PAGE = 50;
+export const FETCHES_PER_PAGE = 500;
+const MAX_PAGE = 10_000;
+
+/** A page number from the query: a whole number 1–10000, else 1. */
+export function pageNumber(value: string | null | undefined): number {
+  if (!value || !/^\d{1,5}$/.test(value)) return 1;
+  return Math.min(MAX_PAGE, Math.max(1, Number(value)));
+}
 
 export type PlaybackRecord = {
   id: string;
@@ -143,7 +151,13 @@ function filterSql(filter: RecordFilter) {
   const parts = [sql`true`];
   const code = cleanCode(filter.code);
   if (filter.code && !code) parts.push(sql`false`);
-  if (code) parts.push(sql`ps.code = ${code}`);
+  // Its own code, or one a piece it was served carried: a cached piece
+  // keeps the code of the playback that made it.
+  if (code) {
+    parts.push(
+      sql`(ps.code = ${code} or ps.id in (select pf.session_id from piece_fetches pf where pf.watermark_code = ${code}))`,
+    );
+  }
   if (filter.username) parts.push(sql`ps.username = ${filter.username}`);
   if (filter.videoId) {
     if (!isVideoId(filter.videoId)) parts.push(sql`false`);
@@ -162,7 +176,7 @@ export async function listPlaybackRecords(
   page = 1,
   perPage = RECORDS_PER_PAGE,
 ): Promise<{ records: PlaybackRecord[]; more: boolean }> {
-  const offset = (Math.max(1, page) - 1) * perPage;
+  const offset = (pageNumber(String(page)) - 1) * perPage;
   const rows = (await videoDb.execute(
     recordQuery(filterSql(filter), perPage + 1, offset),
   )) as unknown as Row[];
@@ -194,18 +208,25 @@ export type PieceFetchRecord = {
   tookMs: number | null;
 };
 
-/** A playback's piece requests in order (at most `limit`). */
+/** One page of a playback's piece requests in order, and how many in all. */
 export async function listPieceFetches(
   sessionId: string,
-  limit = 2000,
-): Promise<PieceFetchRecord[]> {
-  if (!isVideoId(sessionId)) return [];
-  const rows = (await videoDb.execute(sql`
-    select created_at, quality, piece_index, status, cache_hit, mode,
-      watermark_code, bytes, took_ms
-    from piece_fetches where session_id = ${sessionId}
-    order by created_at, id limit ${limit}`)) as unknown as Row[];
-  return rows.map((row) => ({
+  page = 1,
+  perPage = FETCHES_PER_PAGE,
+): Promise<{ fetches: PieceFetchRecord[]; total: number }> {
+  if (!isVideoId(sessionId)) return { fetches: [], total: 0 };
+  const offset = (pageNumber(String(page)) - 1) * perPage;
+  const [rows, counted] = await Promise.all([
+    videoDb.execute(sql`
+      select created_at, quality, piece_index, status, cache_hit, mode,
+        watermark_code, bytes, took_ms
+      from piece_fetches where session_id = ${sessionId}
+      order by created_at, id limit ${perPage} offset ${offset}`),
+    videoDb.execute(sql`
+      select count(*) as n from piece_fetches where session_id = ${sessionId}`),
+  ]);
+  const total = Number((counted as unknown as Row[])[0]?.n ?? 0);
+  const fetches = (rows as unknown as Row[]).map((row) => ({
     createdAt: date(row.created_at)!,
     quality: num(row.quality),
     pieceIndex: num(row.piece_index),
@@ -216,6 +237,7 @@ export async function listPieceFetches(
     bytes: num(row.bytes),
     tookMs: num(row.took_ms),
   }));
+  return { fetches, total };
 }
 
 /** Why a playback ended, for people. */

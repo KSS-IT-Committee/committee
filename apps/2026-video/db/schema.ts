@@ -174,7 +174,8 @@ export const videos = pgTable(
     check(
       "videos_clip_range",
       sql`(${table.sourceVideoId} is null and ${table.clipStartSeconds} is null and ${table.clipEndSeconds} is null)
-        or (${table.sourceVideoId} is not null and ${table.clipStartSeconds} >= 0 and ${table.clipEndSeconds} > ${table.clipStartSeconds})`,
+        or (${table.sourceVideoId} is not null and ${table.clipStartSeconds} is not null and ${table.clipEndSeconds} is not null
+          and ${table.clipStartSeconds} >= 0 and ${table.clipEndSeconds} > ${table.clipStartSeconds})`,
     ),
     check(
       "videos_received_within_upload",
@@ -307,5 +308,8 @@ export const pieceFetches = pgTable(
       table.createdAt,
     ),
     index("piece_fetches_session_id_idx").on(table.sessionId),
+    // Code search also finds playbacks that served a cached copy, which
+    // carries the code of the playback that made it.
+    index("piece_fetches_watermark_code_idx").on(table.watermarkCode),
   ],
 );

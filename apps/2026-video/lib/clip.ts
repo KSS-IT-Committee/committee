@@ -57,23 +57,60 @@ export function formatTimecode(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
-/** Why a range can't be a clip of a video `duration` long; null when it can. */
-export function clipRangeProblem(
+/** Whole milliseconds, the precision times are typed and shown in. */
+const ms = (seconds: number) => Math.round(seconds * 1000);
+
+/**
+ * A range as a clip of a video `duration` long: the end capped to the
+ * duration (which may have a fraction of a millisecond the form can't show),
+ * or why it can't be one. Compared in whole milliseconds, so 0.001–1.001 is
+ * the full second it looks like.
+ */
+export function checkClipRange(
   start: number | null,
   end: number | null,
   duration: number,
-): string | null {
-  if (start === null)
-    return "開始の時刻を 1:23 や 1:02:03 の形で入れてください";
-  if (end === null) return "終了の時刻を 1:23 や 1:02:03 の形で入れてください";
-  if (start < 0) return "開始は 0:00 以降にしてください";
-  if (end > duration + 0.001) {
-    return `終了は動画の長さ（${formatTimecode(duration)}）以内にしてください`;
+): { ok: true; start: number; end: number } | { ok: false; message: string } {
+  const no = (message: string) => ({ ok: false as const, message });
+  if (start === null) {
+    return no("開始の時刻を 1:23 や 1:02:03 の形で入れてください");
   }
-  if (end - start < MIN_CLIP_SECONDS) {
-    return `終了は開始より ${MIN_CLIP_SECONDS} 秒以上あとにしてください`;
+  if (end === null) {
+    return no("終了の時刻を 1:23 や 1:02:03 の形で入れてください");
   }
-  return null;
+  if (start < 0) return no("開始は 0:00 以降にしてください");
+  if (ms(end) > Math.ceil(duration * 1000)) {
+    return no(
+      `終了は動画の長さ（${formatTimecode(duration)}）以内にしてください`,
+    );
+  }
+  const capped = Math.min(end, duration);
+  if (ms(capped) - ms(start) < MIN_CLIP_SECONDS * 1000) {
+    return no(`終了は開始より ${MIN_CLIP_SECONDS} 秒以上あとにしてください`);
+  }
+  return { ok: true, start, end: capped };
+}
+
+/**
+ * A clip's length, without the float noise of the subtraction
+ * (1.001 − 0.001 is 0.9999999999999999): to the microsecond.
+ */
+export function clipLength(start: number, end: number): number {
+  return Math.round((end - start) * 1e6) / 1e6;
+}
+
+/**
+ * The stored time when the form sent back what it showed for it (the same
+ * to the millisecond), else the sent one. So saving a clip without touching
+ * its times keeps them exactly, sub-millisecond parts included.
+ */
+export function keepIfUnchanged(
+  sent: number | null,
+  stored: number | null,
+): number | null {
+  return sent !== null && stored !== null && ms(sent) === ms(stored)
+    ? stored
+    : sent;
 }
 
 /** One piece of what a viewer gets, made from stored pieces `from`..`to`. */

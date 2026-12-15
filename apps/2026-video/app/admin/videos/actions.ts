@@ -11,7 +11,12 @@ import { labels, uploaders, videoLabels, videos } from "@/db/schema";
 import { getViewer, type Viewer } from "@/lib/access";
 import type { ActionState } from "@/lib/action-state";
 import { isUuid, pendingUploadBytes, quotaUsedBytes } from "@/lib/admin-data";
-import { clipRangeProblem, parseTimecode } from "@/lib/clip";
+import {
+  checkClipRange,
+  clipLength,
+  keepIfUnchanged,
+  parseTimecode,
+} from "@/lib/clip";
 import { endPlaybacksOf } from "@/lib/playback";
 import {
   ensureUploadsDir,
@@ -426,14 +431,9 @@ export async function createClip(
         message: "変換が終わった動画だけ切り出せます",
       };
     }
-    const problem = clipRangeProblem(
-      form.start,
-      form.end,
-      video.durationSeconds,
-    );
-    if (problem) return { ok: false as const, message: problem };
-    const start = form.start!;
-    const end = Math.min(form.end!, video.durationSeconds);
+    const range = checkClipRange(form.start, form.end, video.durationSeconds);
+    if (!range.ok) return range;
+    const { start, end } = range;
     const now = new Date();
     const [clip] = await tx
       .insert(videos)
@@ -448,7 +448,7 @@ export async function createClip(
         receivedBytes: video.uploadBytes,
         uploadedAt: now,
         convertedAt: now,
-        durationSeconds: end - start,
+        durationSeconds: clipLength(start, end),
         sourceVideoId: video.id,
         clipStartSeconds: start,
         clipEndSeconds: end,
@@ -501,14 +501,15 @@ export async function updateClip(
     if (source?.durationSeconds == null) {
       return { ok: false as const, message: NO_VIDEO };
     }
-    const problem = clipRangeProblem(
-      form.start,
-      form.end,
+    // A time sent back as the form showed it keeps its stored value, so a
+    // save that only changes the title or labels never moves the range.
+    const range = checkClipRange(
+      keepIfUnchanged(form.start, clip.clipStart),
+      keepIfUnchanged(form.end, clip.clipEnd),
       source.durationSeconds,
     );
-    if (problem) return { ok: false as const, message: problem };
-    const start = form.start!;
-    const end = Math.min(form.end!, source.durationSeconds);
+    if (!range.ok) return range;
+    const { start, end } = range;
     const moved = start !== clip.clipStart || end !== clip.clipEnd;
     await tx
       .update(videos)
@@ -516,7 +517,7 @@ export async function updateClip(
         title,
         clipStartSeconds: start,
         clipEndSeconds: end,
-        durationSeconds: end - start,
+        durationSeconds: clipLength(start, end),
         updatedAt: new Date(),
       })
       .where(eq(videos.id, clip.id));

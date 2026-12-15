@@ -7,6 +7,7 @@ import { getVideo } from "@/lib/admin-data";
 import {
   cleanCode,
   listPlaybackRecords,
+  pageNumber,
   RECORDS_PER_PAGE,
 } from "@/lib/playback-records";
 
@@ -35,7 +36,7 @@ export default async function PlaybacksPage({
   const code = one(search.code);
   const username = one(search.user);
   const videoId = one(search.video);
-  const page = Math.max(1, Math.min(10_000, Number(one(search.page)) || 1));
+  const page = pageNumber(one(search.page));
 
   const [{ records, more }, video] = await Promise.all([
     listPlaybackRecords({ code, username, videoId }, page),

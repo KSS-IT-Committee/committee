@@ -8,8 +8,10 @@ import { formatSize } from "@/lib/admin-input";
 import { formatDateTime, formatDuration, formatQualities } from "@/lib/format";
 import {
   FETCH_STATUS_TEXT,
+  FETCHES_PER_PAGE,
   getPlaybackRecord,
   listPieceFetches,
+  pageNumber,
 } from "@/lib/playback-records";
 import { deviceLabel } from "@/lib/user-agent";
 
@@ -27,14 +29,41 @@ const TIME = new Intl.DateTimeFormat("ja-JP", {
 /** One playback: who, what, how, and every piece request it made. */
 export default async function PlaybackPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   await uploaderOrNotFound();
   const { id } = await params;
   const record = await getPlaybackRecord(id);
   if (!record) notFound();
-  const fetches = await listPieceFetches(record.id);
+  const asked = (await searchParams).page;
+  const page = pageNumber(Array.isArray(asked) ? asked[0] : asked);
+  const { fetches, total } = await listPieceFetches(record.id, page);
+  const first = (page - 1) * FETCHES_PER_PAGE;
+  const pages = Math.max(1, Math.ceil(total / FETCHES_PER_PAGE));
+  const pageLink = (p: number) =>
+    p > 1
+      ? `/admin/playbacks/${record.id}?page=${p}`
+      : `/admin/playbacks/${record.id}`;
+  const pager = pages > 1 && (
+    <nav className="flex gap-4 text-sm">
+      {page > 1 && (
+        <Link href={pageLink(page - 1)} className="underline">
+          ← 前の{FETCHES_PER_PAGE}件
+        </Link>
+      )}
+      <span className="text-neutral-500">
+        {page} / {pages} ページ
+      </span>
+      {page < pages && (
+        <Link href={pageLink(page + 1)} className="underline">
+          次の{FETCHES_PER_PAGE}件 →
+        </Link>
+      )}
+    </nav>
+  );
 
   return (
     <section className="space-y-6">
@@ -108,9 +137,20 @@ export default async function PlaybackPage({
       </dl>
 
       <div className="space-y-2">
-        <h2 className="font-semibold">要求の記録（{fetches.length} 件）</h2>
+        <h2 className="font-semibold">
+          要求の記録（全 {total.toLocaleString("ja-JP")} 件
+          {pages > 1 &&
+            fetches.length > 0 &&
+            `、${(first + 1).toLocaleString("ja-JP")}–${(first + fetches.length).toLocaleString("ja-JP")} 件目`}
+          ）
+        </h2>
+        {pager}
         {fetches.length === 0 ? (
-          <p className="text-sm">要求はありません。</p>
+          <p className="text-sm">
+            {total === 0
+              ? "要求はありません。"
+              : "このページに要求はありません。"}
+          </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="text-left text-sm [&_td]:pr-4 [&_th]:pr-4">
@@ -121,6 +161,7 @@ export default async function PlaybackPage({
                   <th className="py-1 text-right">番号</th>
                   <th className="py-1">結果</th>
                   <th className="py-1">作り方</th>
+                  <th className="py-1">透かし</th>
                   <th className="py-1 text-right">サイズ</th>
                   <th className="py-1 text-right">時間</th>
                 </tr>
@@ -128,7 +169,7 @@ export default async function PlaybackPage({
               <tbody>
                 {fetches.map((fetch, i) => (
                   <tr
-                    key={i}
+                    key={first + i}
                     className="border-b border-neutral-200 dark:border-neutral-800"
                   >
                     <td className="py-0.5 font-mono">
@@ -156,6 +197,9 @@ export default async function PlaybackPage({
                             fetch.mode === "fast" ? "高速" : "通常"
                           }`}
                     </td>
+                    <td className="py-0.5 font-mono">
+                      {fetch.watermarkCode ?? "—"}
+                    </td>
                     <td className="py-0.5 text-right">
                       {fetch.bytes === null ? "—" : formatSize(fetch.bytes)}
                     </td>
@@ -168,6 +212,7 @@ export default async function PlaybackPage({
             </table>
           </div>
         )}
+        {pager}
       </div>
     </section>
   );

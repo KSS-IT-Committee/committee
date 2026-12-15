@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  checkClipRange,
+  clipLength,
   clipPieces,
-  clipRangeProblem,
   formatTimecode,
+  keepIfUnchanged,
   parseTimecode,
   wholePieces,
 } from "./clip.ts";
@@ -41,18 +43,59 @@ describe("formatTimecode", () => {
   });
 });
 
-describe("clipRangeProblem", () => {
+describe("checkClipRange", () => {
+  const problem = (start: number | null, end: number | null, d: number) => {
+    const range = checkClipRange(start, end, d);
+    return range.ok ? null : range.message;
+  };
+
   it("accepts a range inside the video at least a second long", () => {
-    expect(clipRangeProblem(7.5, 19.2, 30)).toBeNull();
-    expect(clipRangeProblem(0, 30, 30)).toBeNull();
+    expect(checkClipRange(7.5, 19.2, 30)).toEqual({
+      ok: true,
+      start: 7.5,
+      end: 19.2,
+    });
+    expect(problem(0, 30, 30)).toBeNull();
+    // A whole second at millisecond boundaries (0.001 + 1 isn't exact).
+    expect(problem(0.001, 1.001, 30)).toBeNull();
+    expect(problem(28.999, 29.999, 30)).toBeNull();
+    expect(problem(29, 30, 30)).toBeNull();
+  });
+
+  it("caps the end to the length, and checks the length after that", () => {
+    // The form shows 10.0004 s as 0:10; 0:10.001 is still "the end".
+    expect(checkClipRange(5, 10.001, 10.0004)).toEqual({
+      ok: true,
+      start: 5,
+      end: 10.0004,
+    });
+    // 29.001–30.001 of a 30.0004 s video would be 0.999 s once capped.
+    expect(problem(29.001, 30.001, 30.0004)).toMatch("1 秒");
+    expect(problem(29.0004, 30.001, 30.0004)).toBeNull();
   });
 
   it("explains what is wrong", () => {
-    expect(clipRangeProblem(null, 5, 30)).toMatch("開始");
-    expect(clipRangeProblem(1, null, 30)).toMatch("終了");
-    expect(clipRangeProblem(10, 31, 30)).toMatch("長さ");
-    expect(clipRangeProblem(10, 10.5, 30)).toMatch("1 秒");
-    expect(clipRangeProblem(12, 10, 30)).toMatch("1 秒");
+    expect(problem(null, 5, 30)).toMatch("開始");
+    expect(problem(1, null, 30)).toMatch("終了");
+    expect(problem(-1, 5, 30)).toMatch("0:00");
+    expect(problem(10, 31, 30)).toMatch("長さ");
+    expect(problem(10, 30.002, 30)).toMatch("長さ");
+    expect(problem(10, 10.5, 30)).toMatch("1 秒");
+    expect(problem(10, 10.999, 30)).toMatch("1 秒");
+    expect(problem(12, 10, 30)).toMatch("1 秒");
+  });
+});
+
+describe("keepIfUnchanged", () => {
+  it("keeps the stored time when the form sent back what it showed", () => {
+    const stored = 10.0004; // shown, and sent back, as 0:10
+    expect(keepIfUnchanged(parseTimecode(formatTimecode(stored)), stored)).toBe(
+      stored,
+    );
+    expect(keepIfUnchanged(10.0006, 10.0004)).toBe(10.0006); // 10.001 ≠ 10.000
+    expect(keepIfUnchanged(9.5, 10.0004)).toBe(9.5);
+    expect(keepIfUnchanged(null, 10)).toBeNull();
+    expect(keepIfUnchanged(10, null)).toBe(10);
   });
 });
 
@@ -108,5 +151,13 @@ describe("clipPieces", () => {
       { from: 0, to: 0, start: 0, seconds: 4, cutFrom: null, cutTo: null },
       { from: 1, to: 1, start: 4, seconds: 2, cutFrom: null, cutTo: null },
     ]);
+  });
+});
+
+describe("clipLength", () => {
+  it("drops the subtraction's float noise", () => {
+    expect(clipLength(0.001, 1.001)).toBe(1);
+    expect(clipLength(29, 30.0004)).toBe(1.0004);
+    expect(clipLength(7.5, 19.2)).toBe(11.7);
   });
 });

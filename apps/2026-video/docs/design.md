@@ -37,10 +37,13 @@ can be POSTed directly.
   first, 50 a page: start time, viewer, watermark code, what was played
   (marked 削除済み when gone; a clip with its source and range), sizes,
   pieces served / requests refused, last position, how it ended, device.
-  Search by watermark code (exact, any case: read it off a leaked copy);
-  filter by viewer and by video (a video's filter includes its clips'
-  playbacks, and works after it is deleted). `/admin/playbacks/<id>` shows
-  one playback with every piece request it made, refusals included.
+  Search by watermark code (exact, any case: read it off a leaked copy); it
+  also finds playbacks that were served a cached piece carrying that code
+  (a cached piece keeps the code of the playback that made it, and each
+  request logs the code it delivered). Filter by viewer and by video (a
+  video's filter includes its clips' playbacks, and works after it is
+  deleted). `/admin/playbacks/<id>` shows one playback with every piece
+  request it made, refusals included, 500 a page with the total.
 - `/admin/uploaders`: add uploaders, change quotas, remove uploaders. Shows
   the sum of all quotas against the 50 GiB video budget and warns past it.
   Nobody can remove themselves, and the last uploader can't be removed; the
@@ -378,7 +381,12 @@ with its own title and labels; it is not a new upload or conversion.
   the clip's range: after a range change, pieces cut for the old range no
   longer open (and the folder is removed).
 - Changing a clip's range ends its open playbacks (`changed`: the player
-  asks to reload); a title or label change does not.
+  asks to reload); a title or label change does not. Times are typed and
+  shown to the millisecond; a time sent back as the form showed it keeps
+  the stored value (which may have a sub-millisecond part, e.g. an end at
+  the source's length), so saving only the title never moves the range.
+  The range is checked in whole milliseconds after the end is capped to
+  the source's length: at least 1 s.
 - Deleting a video ends the open playbacks of it and its clips (`deleted`,
   in the same transaction as the delete): their next request or heartbeat
   gets 409 and the player says the video was deleted. Then its files and

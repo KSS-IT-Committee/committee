@@ -1,3 +1,4 @@
+import { clipLength } from "@/lib/clip";
 import { fromOwnPage, json, refuse } from "@/lib/play-http";
 import { defaultQuality } from "@/lib/play-plan";
 import { deliveryKey, makeTicket, ticketKey } from "@/lib/play-token";
@@ -80,7 +81,7 @@ export async function POST(request: Request) {
     ticket: makeTicket(ticketKey(setup.master), playback.id, Date.now()),
     title: video.title,
     duration: video.clip
-      ? video.clip.end - video.clip.start
+      ? clipLength(video.clip.start, video.clip.end)
       : video.durationSeconds,
     clip: video.clip !== null,
     quality: playback.quality,
