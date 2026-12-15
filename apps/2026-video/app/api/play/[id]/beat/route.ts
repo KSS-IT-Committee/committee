@@ -31,17 +31,26 @@ export async function POST(request: Request, { params }: Context) {
   }
   if (playback.endedAt) return refuse(409, playback.endReason ?? "ended");
 
-  let body: { position?: unknown; buffered?: unknown; playing?: unknown };
+  let parsed: unknown = null;
   try {
-    body = await request.json();
+    parsed = await request.json();
   } catch {
-    body = {};
+    // No telemetry: still a heartbeat.
   }
-  await recordHeartbeat(playback.id, {
+  const body = (
+    typeof parsed === "object" && parsed !== null ? parsed : {}
+  ) as {
+    position?: unknown;
+    buffered?: unknown;
+    playing?: unknown;
+  };
+  // Only an open playback is refreshed; replaced meanwhile → no ticket.
+  const refused = await recordHeartbeat(playback.id, {
     position: finiteOrNull(body.position),
     buffered: finiteOrNull(body.buffered),
     playing: body.playing === true,
   });
+  if (refused) return refuse(refused.status, refused.reason);
   return json({
     ticket: makeTicket(ticketKey(setup.master), playback.id, Date.now()),
   });

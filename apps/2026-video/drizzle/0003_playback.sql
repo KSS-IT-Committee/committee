@@ -1,10 +1,10 @@
 CREATE TABLE "piece_fetches" (
 	"id" bigserial PRIMARY KEY NOT NULL,
-	"session_id" uuid NOT NULL,
+	"session_id" uuid,
 	"username" varchar(32) NOT NULL,
-	"video_id" uuid NOT NULL,
-	"quality" smallint NOT NULL,
-	"piece_index" integer NOT NULL,
+	"video_id" uuid,
+	"quality" smallint,
+	"piece_index" integer,
 	"status" smallint NOT NULL,
 	"cache_hit" boolean,
 	"mode" varchar(8),
@@ -37,4 +37,5 @@ CREATE INDEX "piece_fetches_created_at_idx" ON "piece_fetches" USING btree ("cre
 CREATE INDEX "piece_fetches_username_created_at_idx" ON "piece_fetches" USING btree ("username","created_at");--> statement-breakpoint
 CREATE INDEX "piece_fetches_session_id_idx" ON "piece_fetches" USING btree ("session_id");--> statement-breakpoint
 CREATE INDEX "playback_sessions_username_idx" ON "playback_sessions" USING btree ("username");--> statement-breakpoint
-CREATE INDEX "playback_sessions_created_at_idx" ON "playback_sessions" USING btree ("created_at");
+CREATE INDEX "playback_sessions_created_at_idx" ON "playback_sessions" USING btree ("created_at");--> statement-breakpoint
+CREATE UNIQUE INDEX "playback_sessions_open_username_idx" ON "playback_sessions" USING btree ("username") WHERE "playback_sessions"."ended_at" is null;

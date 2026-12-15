@@ -215,16 +215,31 @@ Each encoder is `nice -n 10`, one thread (two for 1080p), decoder pinned too.
 1. Refused unless `Sec-Fetch-Site: same-origin` (a missing header is refused
    too), the ticket `t` is valid, the logged-in user owns the playback, the
    playback is still open, the user may still watch the video, and the piece
-   exists. Then the limits: 45 pieces a minute and 2 at once per playback,
-   and 1080p only while at most 2 other playbacks are watching 1080p.
+   exists. Then the limits: 45 pieces a minute and 2 at once per playback.
+   Last, the piece is admitted in the database: the playback must still be
+   open (it may have been replaced meanwhile), and a 1080p piece needs a
+   **1080p reservation** (below). Only then does any cache or encoder work
+   start.
 2. The per-viewer cache is checked; on a hit the cached piece is used.
 3. Otherwise the stored piece is decrypted in memory (never written plain)
    and piped through one `ffmpeg`: MPEG-TS in, the moving watermark drawn,
    libx264 out (normal: veryfast CRF 23; **fast**: ultrafast CRF 28 when the
    player has less than 20 s buffered), audio copied, fMP4 out on stdout.
 4. The result is written to the cache (encrypted, below) and sent encrypted
-   with the playback's delivery key. Every outcome, refusals included, is a
-   row in `piece_fetches`.
+   with the playback's delivery key. Every request from a logged-in user,
+   refusals included, is a row in `piece_fetches`.
+
+**1080p reservations.** At most 2 playbacks hold one. A playback holds one
+while it is open, on 1080p and seen (piece or heartbeat) within 45 s.
+Starts at 1080p and switches up to 1080p check and take a reservation under
+one Postgres advisory lock, so concurrent ones cannot overshoot; a start
+does not count the user's own playback it is about to replace. A playback
+keeps its reservation while it stays active (a paused player's heartbeats
+keep it); one silent for longer has lost it, and its next 1080p piece is
+admitted again (a heartbeat does not revive it). Switching down keeps the
+reservation until the first smaller piece is served. With no room a start
+opens at 720p with a notice, and a switch up gets 429 and the player goes
+back down.
 
 **fMP4 timing.** Each response is a self-contained fMP4 (init + one
 fragment) that keeps the stored timestamps (`-copyts -avoid_negative_ts
@@ -243,12 +258,15 @@ store):
 
 - `POST /api/play` opens a playback (`playback_sessions`) and ends the
   user's other open playbacks (`replaced`: their next request gets 409 and
-  the old tab says why). It returns the playback id, the delivery key, a
+  the old tab says why). A user's starts are serialized with an advisory
+  lock, and a partial unique index allows one open playback per user. It returns the playback id, the delivery key, a
   ticket, and for each size its piece start times and offset.
 - A **ticket** is `<expiry>.<HMAC(playback id, expiry)>`, valid 90 s. The
   player's heartbeat (`POST …/beat`, every 15 s, with position, buffered
   seconds and playing state) returns a fresh one, so a copied piece URL stops
   working within 90 s and a player that stops beating stops getting pieces.
+  A heartbeat for a playback that has ended (also one replaced while it was
+  in flight) gets 409 and no ticket.
 - The **delivery key** is `HMAC(derived key, playback id)`: a different
   AES-256-GCM key per playback. Pieces are sent as `nonce | ciphertext | tag`
   with additional data `kss-video:delivery:<playback>:<q>:<n>`. Only the
@@ -273,8 +291,10 @@ videos that are gone or no longer ready. Deleting a video removes its cache.
 
 **Logs.** `playback_sessions` (one row per playback: user, video, code,
 size, user agent, heartbeats, last position, why it ended) and
-`piece_fetches` (one row per piece request: status, cache hit, mode, code,
-bytes, time taken). The worker deletes rows older than 30 days. Step 6
+`piece_fetches` (one row per piece request from a logged-in user: status,
+cache hit, mode, code, bytes, time taken). The playback and video are empty
+when the request named none of the user's playbacks, and size and piece
+when they were missing or out of range (those get 400). The worker deletes rows older than 30 days. Step 6
 reads them for warnings and automatic blocks.
 
 **Player** (`components/player/`). A native `<video controls>` fed by MSE.

@@ -48,11 +48,13 @@ export function Player({ videoId }: { videoId: string }) {
             <select
               value={state.quality ?? ""}
               disabled={state.status === "stopped"}
-              onChange={(event) =>
-                void controllerRef.current?.setQuality(
-                  Number(event.target.value),
-                )
-              }
+              onChange={(event) => {
+                // setQuality reports failures itself (the player stops with
+                // a message); this only keeps a rejection from going unseen.
+                controllerRef.current
+                  ?.setQuality(Number(event.target.value))
+                  .catch(() => {});
+              }}
               className="rounded border border-neutral-400 bg-transparent px-1 py-0.5"
             >
               {state.qualities.map((q) => (

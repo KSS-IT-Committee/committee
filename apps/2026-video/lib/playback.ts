@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 
-import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, type SQL, sql } from "drizzle-orm";
 
 import { pieceFetches, playbackSessions, videos } from "@/db/schema";
 import { pipeThrough } from "@/lib/ffmpeg";
@@ -36,6 +36,7 @@ import { videoDb } from "@/lib/video-db";
 import {
   cachePiecePath,
   type EncodeMode,
+  isVideoId,
   segmentName,
   type StoredRendition,
   videoPath,
@@ -139,7 +140,7 @@ export async function playableVideo(
   username: string,
   id: string,
 ): Promise<PlayableVideo | null> {
-  if (!/^[0-9a-f-]{36}$/.test(id)) return null;
+  if (!isVideoId(id)) return null;
   const [row] = await videoDb
     .select({
       id: videos.id,
@@ -162,42 +163,89 @@ export async function playableVideo(
 
 export type Playback = typeof playbackSessions.$inferSelect;
 
+/** Why a playback can't go on: 404 when it is gone, 409 when it ended. */
+export type Refusal = { status: 404 | 409 | 429; reason: string };
+
+// Transaction-scoped advisory locks (first key: what is locked).
+const USER_LOCK = 1; // second key: hashtext(username)
+const SLOTS_LOCK = 2; // second key: 1080, the 1080p reservations
+
+/**
+ * SQL condition: the playback holds a 1080p reservation — open, on 1080p,
+ * and seen within ACTIVE_SECONDS. One silent for longer has given its slot
+ * up and must be admitted again before it gets another 1080p piece.
+ */
+const holds1080 = sql`(${playbackSessions.endedAt} is null
+  and ${playbackSessions.quality} >= 1080
+  and ${playbackSessions.lastSeenAt} > now() - make_interval(secs => ${ACTIVE_SECONDS}))`;
+
+type Tx = Parameters<Parameters<typeof videoDb.transaction>[0]>[0];
+
+async function count1080(tx: Tx, except: SQL): Promise<number> {
+  const [row] = await tx
+    .select({ n: sql<number>`count(*)`.mapWith(Number) })
+    .from(playbackSessions)
+    .where(and(holds1080, except));
+  return row?.n ?? 0;
+}
+
 /**
  * Open a playback, ending the user's other open ones: one playback per user
- * (the older player is told it was replaced on its next request).
+ * (the older player is told it was replaced on its next request). A user's
+ * starts are serialized, so two at once end up as one open playback; the
+ * partial unique index on open playbacks backs that up. A 1080p start is
+ * admitted under the reservation lock, counting only other users' playbacks
+ * (the user's own is about to end); with no room it opens at `fallback`.
  */
 export async function openPlayback(input: {
   username: string;
   videoId: string;
   quality: number;
+  fallback: number | null;
   userAgent: string | null;
-}): Promise<Playback> {
+}): Promise<{ playback: Playback; downgraded: boolean }> {
   return videoDb.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(${USER_LOCK}, hashtext(${input.username}))`,
+    );
+    let quality = input.quality;
+    let downgraded = false;
+    if (quality >= 1080 && input.fallback !== null) {
+      await tx.execute(sql`select pg_advisory_xact_lock(${SLOTS_LOCK}, 1080)`);
+      const others = await count1080(
+        tx,
+        ne(playbackSessions.username, input.username),
+      );
+      if (others >= MAX_1080_PLAYBACKS) {
+        quality = input.fallback;
+        downgraded = true;
+      }
+    }
     await tx
       .update(playbackSessions)
-      .set({ endedAt: new Date(), endReason: "replaced" })
+      .set({ endedAt: sql`now()`, endReason: "replaced" })
       .where(
         and(
           eq(playbackSessions.username, input.username),
           isNull(playbackSessions.endedAt),
         ),
       );
-    const [row] = await tx
+    const [playback] = await tx
       .insert(playbackSessions)
       .values({
         username: input.username,
         videoId: input.videoId,
         code: newPlaybackCode(),
-        quality: input.quality,
+        quality,
         userAgent: input.userAgent?.slice(0, 300) ?? null,
       })
       .returning();
-    return row;
+    return { playback, downgraded };
   });
 }
 
 export async function getPlayback(id: string): Promise<Playback | null> {
-  if (!/^[0-9a-f-]{36}$/.test(id)) return null;
+  if (!isVideoId(id)) return null;
   const [row] = await videoDb
     .select()
     .from(playbackSessions)
@@ -206,49 +254,105 @@ export async function getPlayback(id: string): Promise<Playback | null> {
   return row ?? null;
 }
 
-/** Other playbacks now fetching 1080p. */
-export async function active1080(exceptId: string | null): Promise<number> {
-  const [row] = await videoDb
-    .select({ n: sql<number>`count(*)`.mapWith(Number) })
-    .from(playbackSessions)
-    .where(
-      and(
-        isNull(playbackSessions.endedAt),
-        eq(playbackSessions.quality, 1080),
-        sql`${playbackSessions.lastSeenAt} > now() - make_interval(secs => ${ACTIVE_SECONDS})`,
-        exceptId ? ne(playbackSessions.id, exceptId) : undefined,
-      ),
-    );
-  return row?.n ?? 0;
+/** After an update matched no open playback: why. */
+async function endedOrGone(id: string): Promise<Refusal> {
+  const row = await getPlayback(id);
+  if (!row) return { status: 404, reason: "not-found" };
+  return { status: 409, reason: row.endReason ?? "ended" };
 }
 
-/** Note a piece fetch: the playback is alive and on `quality`. */
-export async function touchPlayback(
+/**
+ * Admit one piece request before any media work: the playback must still
+ * be open, and a 1080p piece needs a 1080p reservation — kept while the
+ * playback stays active on 1080p, otherwise taken now if fewer than
+ * MAX_1080_PLAYBACKS other playbacks hold one (checked and taken under one
+ * lock). A smaller piece keeps any live reservation until it is served
+ * (`noteServedQuality`), so a failed downshift frees nothing early.
+ */
+export async function claimPiece(
+  id: string,
+  quality: number,
+): Promise<Refusal | null> {
+  if (quality >= 1080) {
+    return videoDb.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(${SLOTS_LOCK}, 1080)`);
+      const [row] = await tx
+        .select({
+          endedAt: playbackSessions.endedAt,
+          endReason: playbackSessions.endReason,
+          holds: sql<boolean>`${holds1080}`,
+        })
+        .from(playbackSessions)
+        .where(eq(playbackSessions.id, id))
+        .for("update");
+      if (!row) return { status: 404, reason: "not-found" } as const;
+      if (row.endedAt) {
+        return { status: 409, reason: row.endReason ?? "ended" } as const;
+      }
+      if (!row.holds) {
+        const others = await count1080(tx, ne(playbackSessions.id, id));
+        if (others >= MAX_1080_PLAYBACKS) {
+          return { status: 429, reason: "busy-1080" } as const;
+        }
+      }
+      await tx
+        .update(playbackSessions)
+        .set({ lastSeenAt: sql`now()`, quality })
+        .where(eq(playbackSessions.id, id));
+      return null;
+    });
+  }
+  const [row] = await videoDb
+    .update(playbackSessions)
+    .set({
+      lastSeenAt: sql`now()`,
+      // A lapsed 1080p reservation is not revived by a smaller piece.
+      quality: sql`case when ${holds1080} then ${playbackSessions.quality} else ${quality} end`,
+    })
+    .where(and(eq(playbackSessions.id, id), isNull(playbackSessions.endedAt)))
+    .returning({ id: playbackSessions.id });
+  return row ? null : endedOrGone(id);
+}
+
+/** A piece of `quality` was served: the playback is on that size now. */
+export async function noteServedQuality(
   id: string,
   quality: number,
 ): Promise<void> {
   await videoDb
     .update(playbackSessions)
-    .set({ lastSeenAt: new Date(), quality })
-    .where(eq(playbackSessions.id, id));
+    .set({ quality })
+    .where(
+      and(
+        eq(playbackSessions.id, id),
+        isNull(playbackSessions.endedAt),
+        ne(playbackSessions.quality, quality),
+      ),
+    );
 }
 
+/**
+ * Record a heartbeat on an open playback; the refusal when it is not open.
+ * It keeps a live 1080p reservation alive (a paused player stays on 1080p)
+ * but does not revive a lapsed one: the next 1080p piece is admitted again.
+ */
 export async function recordHeartbeat(
   id: string,
   beat: { position: number | null; buffered: number | null; playing: boolean },
-): Promise<void> {
-  const now = new Date();
-  await videoDb
+): Promise<Refusal | null> {
+  const [row] = await videoDb
     .update(playbackSessions)
     .set({
-      lastSeenAt: now,
-      lastHeartbeatAt: now,
+      lastSeenAt: sql`case when ${playbackSessions.quality} < 1080 or ${holds1080} then now() else ${playbackSessions.lastSeenAt} end`,
+      lastHeartbeatAt: sql`now()`,
       heartbeats: sql`${playbackSessions.heartbeats} + 1`,
       positionSeconds: beat.position,
       bufferedSeconds: beat.buffered,
       playing: beat.playing,
     })
-    .where(eq(playbackSessions.id, id));
+    .where(and(eq(playbackSessions.id, id), isNull(playbackSessions.endedAt)))
+    .returning({ id: playbackSessions.id });
+  return row ? null : endedOrGone(id);
 }
 
 export type FetchLog = Omit<
@@ -302,50 +406,73 @@ async function storedPiece(
 
 export type Timing = { start: number; hasAudio: boolean };
 
-const timings = new Map<string, Timing>();
+/** Probes by video and size, finished or still running. */
+const timings = new Map<string, Promise<Timing>>();
+/** ffprobe runs at once in this container. */
+const probes = new Slots(2);
 
 /**
  * Where a size's first piece starts on the stored timeline (the MPEG-TS
  * muxer starts at ~1.4 s, not 0) and whether it has sound. The player
- * shifts every piece back by `start`. Read once per size and remembered.
+ * shifts every piece back by `start`. Read once per size and remembered;
+ * starts that arrive while it is being read share that read, and a failed
+ * read is forgotten so the next start tries again.
  */
-export async function sizeTiming(
+export function sizeTiming(
   setup: { dir: string; master: Buffer },
   video: PlayableVideo,
   quality: number,
 ): Promise<Timing> {
   const key = `${video.id}:${quality}`;
-  const known = timings.get(key);
-  if (known) return known;
-  const plain = await storedPiece(setup, video, quality, 0);
-  const output = await pipeThrough(
-    "ffprobe",
-    [
-      "-v",
-      "error",
-      "-f",
-      "mpegts",
-      "-show_entries",
-      "format=start_time:stream=codec_type",
-      "-of",
-      "json",
-      "pipe:0",
-    ],
-    plain,
-    20_000,
-  );
-  const info = JSON.parse(output.toString()) as {
-    format?: { start_time?: string };
-    streams?: { codec_type?: string }[];
-  };
-  const start = Number(info.format?.start_time);
-  const timing = {
-    start: Number.isFinite(start) ? start : 0,
-    hasAudio: (info.streams ?? []).some((s) => s.codec_type === "audio"),
-  };
-  if (timings.size > 500) timings.clear();
-  timings.set(key, timing);
+  let timing = timings.get(key);
+  if (!timing) {
+    const probe = probeTiming(setup, video, quality);
+    timing = probe;
+    if (timings.size > 500) timings.clear();
+    timings.set(key, probe);
+    probe.catch(() => {
+      if (timings.get(key) === probe) timings.delete(key);
+    });
+  }
   return timing;
+}
+
+async function probeTiming(
+  setup: { dir: string; master: Buffer },
+  video: PlayableVideo,
+  quality: number,
+): Promise<Timing> {
+  const release = await probes.acquire(20_000);
+  try {
+    const plain = await storedPiece(setup, video, quality, 0);
+    const output = await pipeThrough(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        "-f",
+        "mpegts",
+        "-show_entries",
+        "format=start_time:stream=codec_type",
+        "-of",
+        "json",
+        "pipe:0",
+      ],
+      plain,
+      20_000,
+    );
+    const info = JSON.parse(output.toString()) as {
+      format?: { start_time?: string };
+      streams?: { codec_type?: string }[];
+    };
+    const start = Number(info.format?.start_time);
+    return {
+      start: Number.isFinite(start) ? start : 0,
+      hasAudio: (info.streams ?? []).some((s) => s.codec_type === "audio"),
+    };
+  } finally {
+    release();
+  }
 }
 
 export type ServedPiece = {
@@ -430,7 +557,9 @@ export async function watermarkedPiece(input: {
         tookMs: Date.now() - started,
       };
     } catch {
-      await rm(file, { force: true });
+      // Unreadable or tampered: never served. Removing it is best effort;
+      // the other mode or a fresh encode follows either way.
+      await rm(file, { force: true }).catch(() => {});
     }
   }
 

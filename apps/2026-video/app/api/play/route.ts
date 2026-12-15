@@ -2,8 +2,6 @@ import { fromOwnPage, json, refuse } from "@/lib/play-http";
 import { defaultQuality, pieceStarts } from "@/lib/play-plan";
 import { deliveryKey, makeTicket, ticketKey } from "@/lib/play-token";
 import {
-  active1080,
-  MAX_1080_PLAYBACKS,
   openPlayback,
   playableVideo,
   playbackSetup,
@@ -32,29 +30,29 @@ export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user) return refuse(404, "not-found");
 
-  let body: { videoId?: unknown; quality?: unknown };
+  let body: unknown;
   try {
     body = await request.json();
   } catch {
     return refuse(400, "bad-request");
   }
-  if (typeof body.videoId !== "string") return refuse(400, "bad-request");
-  const video = await playableVideo(user.username, body.videoId);
+  if (typeof body !== "object" || body === null) {
+    return refuse(400, "bad-request");
+  }
+  const { videoId, quality: asked } = body as {
+    videoId?: unknown;
+    quality?: unknown;
+  };
+  if (typeof videoId !== "string") return refuse(400, "bad-request");
+  const video = await playableVideo(user.username, videoId);
   if (!video) return refuse(404, "not-found");
 
   const qualities = video.renditions.map((r) => r.quality);
-  let quality =
-    typeof body.quality === "number" && qualities.includes(body.quality)
-      ? body.quality
+  const wanted =
+    typeof asked === "number" && qualities.includes(asked)
+      ? asked
       : defaultQuality(qualities);
-  let notice: string | null = null;
-  if (quality >= 1080 && (await active1080(null)) >= MAX_1080_PLAYBACKS) {
-    const lower = qualities.filter((q) => q < 1080);
-    if (lower.length > 0) {
-      quality = Math.max(...lower);
-      notice = "1080p は混み合っているため、画質を下げて再生します";
-    }
-  }
+  const lower = qualities.filter((q) => q < 1080);
 
   let timings;
   try {
@@ -66,10 +64,12 @@ export async function POST(request: Request) {
     return refuse(503, "unavailable");
   }
 
-  const playback = await openPlayback({
+  // 1080p is admitted here, under the same lock as upgrades (lib/playback).
+  const { playback, downgraded } = await openPlayback({
     username: user.username,
     videoId: video.id,
-    quality,
+    quality: wanted,
+    fallback: lower.length > 0 ? Math.max(...lower) : null,
     userAgent: request.headers.get("user-agent"),
   });
 
@@ -79,8 +79,10 @@ export async function POST(request: Request) {
     ticket: makeTicket(ticketKey(setup.master), playback.id, Date.now()),
     title: video.title,
     duration: video.durationSeconds,
-    quality,
-    notice,
+    quality: playback.quality,
+    notice: downgraded
+      ? "1080p は混み合っているため、画質を下げて再生します"
+      : null,
     mime: pieceMimeType(timings.some((t) => t.hasAudio)),
     renditions: video.renditions.map((r, i) => ({
       quality: r.quality,

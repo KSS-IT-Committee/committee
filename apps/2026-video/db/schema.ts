@@ -15,6 +15,7 @@ import {
   smallint,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
@@ -223,6 +224,11 @@ export const playbackSessions = pgTable(
   (table) => [
     index("playback_sessions_username_idx").on(table.username),
     index("playback_sessions_created_at_idx").on(table.createdAt),
+    // The one-open-playback rule, enforced (openPlayback also serializes
+    // a user's starts, so the second one ends the first instead of failing).
+    uniqueIndex("playback_sessions_open_username_idx")
+      .on(table.username)
+      .where(sql`${table.endedAt} is null`),
   ],
 );
 
@@ -235,12 +241,17 @@ export const pieceFetches = pgTable(
   "piece_fetches",
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
-    sessionId: uuid("session_id").notNull(),
+    // Every request from a logged-in user is a row, refusals included. The
+    // playback (and its video) is null when the request named none of the
+    // user's playbacks; size and piece are null when they were missing or
+    // out of range.
+    sessionId: uuid("session_id"),
     username: varchar("username", { length: 32 }).notNull(),
-    videoId: uuid("video_id").notNull(),
-    quality: smallint("quality").notNull(),
-    pieceIndex: integer("piece_index").notNull(),
-    // HTTP status sent: 200, or why it was refused (403, 404, 409, 429, 503).
+    videoId: uuid("video_id"),
+    quality: smallint("quality"),
+    pieceIndex: integer("piece_index"),
+    // HTTP status sent: 200, or why it was refused (400, 403, 404, 409, 429,
+    // 503).
     status: smallint("status").notNull(),
     // Served from the per-viewer cache, and how it had been encoded
     // (`normal` / `fast`), and the watermark code burned into it.

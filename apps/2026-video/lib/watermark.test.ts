@@ -73,7 +73,21 @@ describe("pieceEncodeArgs", () => {
   it("gives 1080p two threads and smaller sizes one", () => {
     expect(encoderThreads(1080)).toBe(2);
     expect(encoderThreads(720)).toBe(1);
-    expect(args("normal", 1080).filter((a) => a === "2")).toHaveLength(2);
+    for (const [height, threads] of [
+      [1080, "2"],
+      [720, "1"],
+    ] as const) {
+      const list = args("normal", height);
+      // Decoder: the -threads before -i; encoder: the one after -c:v.
+      const input = list.indexOf("-i");
+      const encoder = list.indexOf("-c:v");
+      expect(list.indexOf("-threads")).toBeLessThan(input);
+      expect(after(list, "-threads")).toBe(threads);
+      expect(list.indexOf("-threads", encoder)).toBeGreaterThan(encoder);
+      expect(list[list.indexOf("-threads", encoder) + 1]).toBe(threads);
+      expect(list.filter((a) => a === "-threads")).toHaveLength(2);
+      expect(after(list, "-filter_threads")).toBe("1");
+    }
   });
 
   it("names the codecs MSE is asked for", () => {

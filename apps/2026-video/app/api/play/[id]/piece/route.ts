@@ -7,14 +7,13 @@ import {
   ticketKey,
 } from "@/lib/play-token";
 import {
-  active1080,
+  claimPiece,
   EncodersBusy,
   getPlayback,
   logPieceFetch,
-  MAX_1080_PLAYBACKS,
+  noteServedQuality,
   playableVideo,
   playbackSetup,
-  touchPlayback,
   watermarkedPiece,
 } from "@/lib/playback";
 import { getCurrentUser } from "@/lib/session";
@@ -25,8 +24,8 @@ import { encryptBlob } from "@/lib/video-crypto";
  *
  * One ~4 s piece, watermarked for the viewer and encrypted with the
  * playback's delivery key; the player's Web Worker opens it. Every request
- * that reaches a playback is logged, refused or not. docs/design.md,
- * "Watching".
+ * from a logged-in user is logged, refused or not (piece_fetches). docs/
+ * design.md, "Watching".
  */
 
 export const dynamic = "force-dynamic";
@@ -39,79 +38,81 @@ const MAX_IN_FLIGHT = 2;
 
 type Context = { params: Promise<{ id: string }> };
 
+const SMALLINT_MAX = 32_767;
+const INTEGER_MAX = 2_147_483_647;
+
+/** A non-negative whole number up to `max` from a query value, else null. */
+function wholeNumber(value: string | null, max: number): number | null {
+  if (value === null || !/^\d{1,10}$/.test(value)) return null;
+  const n = Number(value);
+  return n <= max ? n : null;
+}
+
 export async function GET(request: Request, { params }: Context) {
-  if (!fromOwnPage(request)) return refuse(403, "forbidden");
   const setup = playbackSetup();
   if (!setup.enabled) return refuse(503, "disabled");
+  // Nobody to log a refusal against without a login.
+  const user = await getCurrentUser();
+  if (!user) return refuse(404, "not-found");
 
   const { id } = await params;
   const url = new URL(request.url);
-  if (
-    !checkTicket(
-      ticketKey(setup.master),
-      id,
-      url.searchParams.get("t"),
-      Date.now(),
-    )
-  ) {
-    return refuse(403, "ticket");
-  }
-  const quality = Number(url.searchParams.get("q"));
-  const index = Number(url.searchParams.get("i"));
-  if (!Number.isInteger(quality) || !Number.isInteger(index) || index < 0) {
-    return refuse(400, "bad-request");
-  }
-
-  const [user, playback] = await Promise.all([
-    getCurrentUser(),
-    getPlayback(id),
-  ]);
-  if (!playback || !user || user.username !== playback.username) {
-    return refuse(404, "not-found");
-  }
+  const quality = wholeNumber(url.searchParams.get("q"), SMALLINT_MAX);
+  const index = wholeNumber(url.searchParams.get("i"), INTEGER_MAX);
+  // Only the user's own playback is named in their log lines.
+  const found = await getPlayback(id);
+  const playback = found?.username === user.username ? found : null;
 
   const log = (status: number, extra: object = {}) =>
     logPieceFetch({
-      sessionId: playback.id,
-      username: playback.username,
-      videoId: playback.videoId,
+      sessionId: playback?.id ?? null,
+      username: user.username,
+      videoId: playback?.videoId ?? null,
       quality,
       pieceIndex: index,
       status,
       ...extra,
     });
+  const refuseLogged = async (status: number, reason: string) => {
+    await log(status);
+    return refuse(status, reason);
+  };
 
+  if (!fromOwnPage(request)) return refuseLogged(403, "forbidden");
+  if (quality === null || quality === 0 || index === null) {
+    return refuseLogged(400, "bad-request");
+  }
+  if (!playback) return refuseLogged(404, "not-found");
+  if (
+    !checkTicket(
+      ticketKey(setup.master),
+      playback.id,
+      url.searchParams.get("t"),
+      Date.now(),
+    )
+  ) {
+    return refuseLogged(403, "ticket");
+  }
   if (playback.endedAt) {
-    await log(409);
-    return refuse(409, playback.endReason ?? "ended");
+    return refuseLogged(409, playback.endReason ?? "ended");
   }
   const video = await playableVideo(user.username, playback.videoId);
   const rendition = video?.renditions.find((r) => r.quality === quality);
   if (!video || !rendition || index >= rendition.segmentSeconds.length) {
-    await log(404);
-    return refuse(404, "not-found");
+    return refuseLogged(404, "not-found");
   }
   if (!pieceLimiter.take(playback.id, Date.now())) {
-    await log(429);
-    return refuse(429, "rate");
-  }
-  if (
-    quality >= 1080 &&
-    playback.quality < 1080 &&
-    (await active1080(playback.id)) >= MAX_1080_PLAYBACKS
-  ) {
-    await log(429);
-    return refuse(429, "busy-1080");
+    return refuseLogged(429, "rate");
   }
   const running = inFlight.get(playback.id) ?? 0;
-  if (running >= MAX_IN_FLIGHT) {
-    await log(429);
-    return refuse(429, "rate");
-  }
+  if (running >= MAX_IN_FLIGHT) return refuseLogged(429, "rate");
 
   inFlight.set(playback.id, running + 1);
   try {
-    await touchPlayback(playback.id, quality);
+    // Still open (it may have been replaced while we looked), and a 1080p
+    // reservation if needed; only then any cache or encoder work.
+    const refused = await claimPiece(playback.id, quality);
+    if (refused) return await refuseLogged(refused.status, refused.reason);
     const piece = await watermarkedPiece({
       setup,
       video,
@@ -125,6 +126,7 @@ export async function GET(request: Request, { params }: Context) {
       deliveryAad(playback.id, quality, index),
       piece.data,
     );
+    await noteServedQuality(playback.id, quality);
     await log(200, {
       cacheHit: piece.cacheHit,
       mode: piece.mode,

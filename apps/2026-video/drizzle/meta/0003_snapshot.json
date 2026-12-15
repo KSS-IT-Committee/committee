@@ -1,5 +1,5 @@
 {
-  "id": "bc2ad627-5ec9-40c2-9702-292945127e93",
+  "id": "c2093f8d-0caf-4f77-b26e-f7aeeafd15b0",
   "prevId": "18ca5c1c-25ac-4383-89ff-305eced953ac",
   "version": "7",
   "dialect": "postgresql",
@@ -56,7 +56,7 @@
           "name": "session_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "username": {
           "name": "username",
@@ -68,19 +68,19 @@
           "name": "video_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "quality": {
           "name": "quality",
           "type": "smallint",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "piece_index": {
           "name": "piece_index",
           "type": "integer",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "status": {
           "name": "status",
@@ -312,6 +312,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "playback_sessions_open_username_idx": {
+          "name": "playback_sessions_open_username_idx",
+          "columns": [
+            {
+              "expression": "username",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"playback_sessions\".\"ended_at\" is null",
           "concurrently": false,
           "method": "btree",
           "with": {}
