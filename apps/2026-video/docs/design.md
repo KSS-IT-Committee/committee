@@ -42,19 +42,20 @@ contract the code follows; change it here first.
 adds it to `uploaders` (running it again changes nothing):
 
 ```bash
-# locally (both env vars set), from apps/2026-video
-npm run add-uploader -- <username> [--quota-gib 10]
-
-# on the server: inside the app container, script sent over ssh on stdin
-ssh ubuntu@kss-it.com docker exec -i <container> \
-  node --input-type=module - <username> < apps/2026-video/scripts/add-uploader.mjs
+# from your checkout; finds the live container over ssh and runs there
+node apps/2026-video/scripts/add-uploader.mjs <username> [--quota-gib 10]
+# the preview of PR #N instead (only touches that preview's databases)
+node apps/2026-video/scripts/add-uploader.mjs <username> --preview <N>
 ```
 
-`<container>` is `video-blue` or `video-green` for production (whichever
-`docker ps --filter label=app=video` shows), or `video-pr-<N>` for the
-preview of PR #N, which only touches that preview's own databases. A preview's
-`appdata` copy has every real username (passwords removed), and login there
-goes through production, so use your real account.
+With no database env vars set, the script asks `ubuntu@kss-it.com` (or
+`--ssh <user@host>`, or `$KSS_SSH`) for the running container (`video-blue` /
+`video-green`, or `video-pr-<N>`), then sends itself over ssh on stdin and
+runs inside it. With both `DATABASE_URL` and `VIDEO_DATABASE_URL` set it uses
+those databases directly instead, which is how it runs in the container and
+how to use it locally. A preview's `appdata` copy has every real username
+(passwords removed), and login there goes through production, so use your
+real account.
 
 For that to work in the container, `next.config.ts` keeps `postgres` out of
 the bundle (`serverExternalPackages`) so the image ships it in `node_modules/`.

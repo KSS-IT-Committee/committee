@@ -6,28 +6,37 @@
 // two databases), then inserts it into the `video` database's `uploaders`.
 // Running it again for an existing uploader changes nothing.
 //
-// Needs DATABASE_URL (appdata) and VIDEO_DATABASE_URL (video), like the app.
+// From your own checkout (repo root or apps/2026-video):
 //
-//   Locally, from apps/2026-video:
-//     npm run add-uploader -- <username> [--quota-gib 10]
+//   node apps/2026-video/scripts/add-uploader.mjs <username> [--quota-gib 10]
+//       production: finds the live video container (video-blue/-green) over
+//       ssh and runs itself inside it
+//   ... --preview <N>
+//       the preview of PR #N instead (container video-pr-<N>); writes only to
+//       that preview's own databases
+//   ... --ssh <user@host>
+//       another server (default ubuntu@kss-it.com, or $KSS_SSH)
 //
-//   Production: run it inside the live app container, which already has both
-//   env vars and the `postgres` package. From your own checkout, the script
-//   travels over ssh on stdin, so nothing has to be copied to the server:
-//     ssh ubuntu@kss-it.com docker exec -i <container> \
-//       node --input-type=module - <username> \
-//       < apps/2026-video/scripts/add-uploader.mjs
-//   <container> is video-blue or video-green, whichever is running
-//   (`docker ps --filter label=app=video`), or video-pr-<N> for the preview of
-//   PR #N, which writes to that preview's own databases only.
+// With DATABASE_URL (appdata) and VIDEO_DATABASE_URL (video) both set, it
+// talks to those databases directly instead: that is how it runs inside the
+// container, and how to use it against local databases.
 //
-// Only depends on `postgres`, which next.config.ts keeps out of the bundle so
-// the standalone image ships it in node_modules/.
+// Remotely, the script travels over ssh on stdin (nothing is copied to the
+// server) and runs in the app container, which already has both env vars and
+// the `postgres` package (next.config.ts keeps it out of the bundle so the
+// standalone image ships it in node_modules/).
 
-import postgres from "postgres";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const USAGE =
-  "usage: add-uploader.mjs <username> [--quota-gib <GiB>]  (default 10 GiB)";
+const USAGE = [
+  "usage: add-uploader.mjs <username> [--quota-gib <GiB>] [--preview <N>] [--ssh <user@host>]",
+  "  --quota-gib  storage quota (default 10 GiB)",
+  "  --preview    the preview of PR #N instead of production",
+  "  --ssh        server to use (default ubuntu@kss-it.com, or $KSS_SSH)",
+].join("\n");
+const DEFAULT_SSH = "ubuntu@kss-it.com";
 const GIB = 1024 * 1024 * 1024;
 
 function fail(message) {
@@ -50,6 +59,8 @@ function scriptArgs() {
 function parseArgs(args) {
   let username;
   let quotaGib;
+  let preview;
+  let ssh;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--quota-gib") {
@@ -57,6 +68,14 @@ function parseArgs(args) {
       if (!Number.isFinite(value) || value < 0)
         fail(`bad --quota-gib\n${USAGE}`);
       quotaGib = value;
+    } else if (arg === "--preview") {
+      preview = args[++i];
+      if (!/^[1-9][0-9]*$/.test(preview ?? "")) {
+        fail(`--preview needs a PR number\n${USAGE}`);
+      }
+    } else if (arg === "--ssh") {
+      ssh = args[++i];
+      if (!ssh || ssh.startsWith("-")) fail(`--ssh needs user@host\n${USAGE}`);
     } else if (arg === "-h" || arg === "--help") {
       console.log(USAGE);
       process.exit(0);
@@ -75,8 +94,76 @@ function parseArgs(args) {
   }
   return {
     username,
+    quotaGib,
     quotaBytes: quotaGib === undefined ? undefined : Math.round(quotaGib * GIB),
+    preview,
+    ssh,
   };
+}
+
+// Quote one argument for the remote shell that ssh hands its command to.
+function shellQuote(value) {
+  return `'${String(value).replaceAll("'", `'\\''`)}'`;
+}
+
+function ssh(target, remoteArgs, options = {}) {
+  const result = spawnSync("ssh", [target, remoteArgs.join(" ")], {
+    encoding: "utf8",
+    ...options,
+  });
+  if (result.error) fail(`could not run ssh: ${result.error.message}`);
+  return result;
+}
+
+// Run this same script inside the video container on the server.
+function runRemotely({ username, quotaGib, preview, ssh: sshArg }) {
+  const target = sshArg ?? process.env.KSS_SSH ?? DEFAULT_SSH;
+
+  let container;
+  if (preview) {
+    container = `video-pr-${preview}`;
+    const found = ssh(target, [
+      "docker ps --filter",
+      shellQuote(`name=^${container}$`),
+      "--format",
+      shellQuote("{{.Names}}"),
+    ]);
+    if (found.status !== 0)
+      fail(`docker ps failed on ${target}: ${found.stderr.trim()}`);
+    if (found.stdout.trim() !== container) {
+      fail(
+        `no running ${container} on ${target}: is PR #${preview}'s preview up?`,
+      );
+    }
+  } else {
+    const found = ssh(target, [
+      "docker ps --filter label=app=video --filter label=kind=main --format",
+      shellQuote("{{.Names}}"),
+    ]);
+    if (found.status !== 0)
+      fail(`docker ps failed on ${target}: ${found.stderr.trim()}`);
+    const names = found.stdout.split("\n").filter(Boolean);
+    // During a blue/green swap both can run for a few seconds; they share the
+    // same databases, so either one will do.
+    container = names[0];
+    if (!container) fail(`no running video container on ${target}`);
+  }
+
+  console.error(`add-uploader: running in ${container} on ${target}`);
+  const forwarded = [username];
+  if (quotaGib !== undefined) forwarded.push("--quota-gib", String(quotaGib));
+  const source = readFileSync(fileURLToPath(import.meta.url), "utf8");
+  const result = ssh(
+    target,
+    [
+      "docker exec -i",
+      shellQuote(container),
+      "node --input-type=module -",
+      ...forwarded.map(shellQuote),
+    ],
+    { input: source, stdio: ["pipe", "inherit", "inherit"] },
+  );
+  process.exit(result.status ?? 1);
 }
 
 function requireEnv(name) {
@@ -85,7 +172,24 @@ function requireEnv(name) {
   return value;
 }
 
-const { username, quotaBytes } = parseArgs(scriptArgs());
+const options = parseArgs(scriptArgs());
+const { username, quotaBytes } = options;
+
+const hasDatabases =
+  Boolean(process.env.DATABASE_URL) && Boolean(process.env.VIDEO_DATABASE_URL);
+if (!hasDatabases || options.preview || options.ssh) {
+  if (process.env.DATABASE_URL || process.env.VIDEO_DATABASE_URL) {
+    if (!options.preview && !options.ssh) {
+      fail(
+        "set both DATABASE_URL and VIDEO_DATABASE_URL, or neither (to use the server)",
+      );
+    }
+  }
+  runRemotely(options);
+}
+
+// Imported only here: on your own machine the remote path needs no packages.
+const { default: postgres } = await import("postgres");
 const appdata = postgres(requireEnv("DATABASE_URL"), { max: 1 });
 const video = postgres(requireEnv("VIDEO_DATABASE_URL"), { max: 1 });
 
