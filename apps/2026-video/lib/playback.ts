@@ -11,11 +11,13 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 
-import { and, desc, eq, isNull, ne, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { pieceFetches, playbackSessions, videos } from "@/db/schema";
+import { clipPieces, type PlannedPiece, wholePieces } from "@/lib/clip";
 import { pipeThrough } from "@/lib/ffmpeg";
-import { Slots } from "@/lib/play-plan";
+import { pieceStarts, Slots } from "@/lib/play-plan";
 import {
   cacheAad,
   cacheKey,
@@ -32,7 +34,7 @@ import {
   segmentAad,
   unwrapDataKey,
 } from "@/lib/video-crypto";
-import { videoDb } from "@/lib/video-db";
+import { videoDb, type VideoExecutor } from "@/lib/video-db";
 import {
   cachePiecePath,
   type EncodeMode,
@@ -130,17 +132,34 @@ export async function listWatchable(
     .orderBy(desc(videos.convertedAt));
 }
 
-export type PlayableVideo = WatchableVideo & {
-  renditions: StoredRendition[];
-  wrappedKey: string;
+export type ClipRange = {
+  sourceId: string;
+  sourceTitle: string;
+  start: number;
+  end: number;
 };
 
-/** The video if it is converted and the user may watch it, else null. */
+export type PlayableVideo = WatchableVideo & {
+  /** The stored video whose pieces are played: the source for a clip. */
+  mediaId: string;
+  /** Its sizes and data key. */
+  renditions: StoredRendition[];
+  wrappedKey: string;
+  /** For a clip, its range of the source; null for a whole video. */
+  clip: ClipRange | null;
+};
+
+const source = alias(videos, "source");
+
+/**
+ * The video if it is converted and the user may watch it, else null. A clip
+ * is watched through its own labels and plays its source's pieces.
+ */
 export async function playableVideo(
   username: string,
-  id: string,
+  id: string | null,
 ): Promise<PlayableVideo | null> {
-  if (!isVideoId(id)) return null;
+  if (id === null || !isVideoId(id)) return null;
   const [row] = await videoDb
     .select({
       id: videos.id,
@@ -149,14 +168,77 @@ export async function playableVideo(
       convertedAt: videos.convertedAt,
       renditions: videos.renditions,
       wrappedKey: videos.wrappedKey,
+      sourceId: videos.sourceVideoId,
+      clipStart: videos.clipStartSeconds,
+      clipEnd: videos.clipEndSeconds,
+      sourceTitle: source.title,
+      sourceStatus: source.status,
+      sourceRenditions: source.renditions,
+      sourceWrappedKey: source.wrappedKey,
     })
     .from(videos)
+    .leftJoin(source, eq(source.id, videos.sourceVideoId))
     .where(
       and(eq(videos.id, id), eq(videos.status, "ready"), mayWatch(username)),
     )
     .limit(1);
-  if (!row?.renditions?.length || !row.wrappedKey) return null;
-  return { ...row, renditions: row.renditions, wrappedKey: row.wrappedKey };
+  if (!row) return null;
+  const base = {
+    id: row.id,
+    title: row.title,
+    durationSeconds: row.durationSeconds,
+    convertedAt: row.convertedAt,
+  };
+  if (row.sourceId === null) {
+    if (!row.renditions?.length || !row.wrappedKey) return null;
+    return {
+      ...base,
+      mediaId: row.id,
+      renditions: row.renditions,
+      wrappedKey: row.wrappedKey,
+      clip: null,
+    };
+  }
+  if (
+    row.sourceStatus !== "ready" ||
+    !row.sourceRenditions?.length ||
+    !row.sourceWrappedKey ||
+    row.clipStart === null ||
+    row.clipEnd === null
+  ) {
+    return null;
+  }
+  return {
+    ...base,
+    mediaId: row.sourceId,
+    renditions: row.sourceRenditions,
+    wrappedKey: row.sourceWrappedKey,
+    clip: {
+      sourceId: row.sourceId,
+      sourceTitle: row.sourceTitle ?? "",
+      start: row.clipStart,
+      end: row.clipEnd,
+    },
+  };
+}
+
+/**
+ * The pieces a viewer of `video` gets at one size: every stored piece of a
+ * whole video, or a clip's range with its first and last piece cut.
+ */
+export function plannedPieces(
+  video: Pick<PlayableVideo, "clip">,
+  rendition: StoredRendition,
+): PlannedPiece[] {
+  const starts = pieceStarts(rendition.segmentSeconds);
+  return video.clip
+    ? clipPieces(
+        starts,
+        rendition.segmentSeconds,
+        video.clip.start,
+        video.clip.end,
+      )
+    : wholePieces(starts, rendition.segmentSeconds);
 }
 
 /* ─────────────────────────── playbacks ─────────────────────────── */
@@ -199,7 +281,7 @@ async function count1080(tx: Tx, except: SQL): Promise<number> {
  */
 export async function openPlayback(input: {
   username: string;
-  videoId: string;
+  video: Pick<PlayableVideo, "id" | "title" | "clip">;
   quality: number;
   fallback: number | null;
   userAgent: string | null;
@@ -234,7 +316,14 @@ export async function openPlayback(input: {
       .insert(playbackSessions)
       .values({
         username: input.username,
-        videoId: input.videoId,
+        videoId: input.video.id,
+        // What was played, kept after the video is deleted (design, "Logs").
+        playedVideoId: input.video.id,
+        videoTitle: input.video.title,
+        sourceVideoId: input.video.clip?.sourceId ?? null,
+        sourceTitle: input.video.clip?.sourceTitle ?? null,
+        clipStartSeconds: input.video.clip?.start ?? null,
+        clipEndSeconds: input.video.clip?.end ?? null,
         code: newPlaybackCode(),
         quality,
         userAgent: input.userAgent?.slice(0, 300) ?? null,
@@ -242,6 +331,28 @@ export async function openPlayback(input: {
       .returning();
     return { playback, downgraded };
   });
+}
+
+/**
+ * End the open playbacks of these videos (or clips): `deleted` before a
+ * video goes, `changed` when a clip's range changes. Each player is told on
+ * its next request. The records stay (design, "Logs").
+ */
+export async function endPlaybacksOf(
+  db: VideoExecutor,
+  videoIds: string[],
+  reason: "deleted" | "changed",
+): Promise<void> {
+  if (videoIds.length === 0) return;
+  await db
+    .update(playbackSessions)
+    .set({ endedAt: sql`now()`, endReason: reason })
+    .where(
+      and(
+        inArray(playbackSessions.videoId, videoIds),
+        isNull(playbackSessions.endedAt),
+      ),
+    );
 }
 
 export async function getPlayback(id: string): Promise<Playback | null> {
@@ -377,11 +488,11 @@ const encoders = new Slots(ENCODERS);
 const dataKeys = new Map<string, Buffer>();
 
 function dataKeyOf(master: Buffer, video: PlayableVideo): Buffer {
-  let key = dataKeys.get(video.id);
+  let key = dataKeys.get(video.mediaId);
   if (!key) {
-    key = unwrapDataKey(master, video.id, video.wrappedKey);
+    key = unwrapDataKey(master, video.mediaId, video.wrappedKey);
     if (dataKeys.size > 200) dataKeys.clear();
-    dataKeys.set(video.id, key);
+    dataKeys.set(video.mediaId, key);
   }
   return key;
 }
@@ -394,12 +505,12 @@ async function storedPiece(
   index: number,
 ): Promise<Buffer> {
   const file = path.join(
-    videoPath(setup.dir, video.id),
+    videoPath(setup.dir, video.mediaId),
     segmentName(quality, index),
   );
   return decryptSegment(
     dataKeyOf(setup.master, video),
-    segmentAad(video.id, quality, index),
+    segmentAad(video.mediaId, quality, index),
     await readFile(file),
   );
 }
@@ -414,7 +525,12 @@ const probes = new Slots(2);
 /**
  * Where a size's first piece starts on the stored timeline (the MPEG-TS
  * muxer starts at ~1.4 s, not 0) and whether it has sound. The player
- * shifts every piece back by `start`. Read once per size and remembered;
+ * shifts every piece back by `start`, and a clip is cut at `start` + its
+ * times, so its times are the ones the player shows (where 「ここを開始に」
+ * reads them). `start` is the sound's start when there is sound, ~23 ms
+ * before the first picture (the AAC encoder's priming): counting from the
+ * picture instead leaves the sound starting after 0, and the player would
+ * wait at 0 for it forever. Read once per size and remembered;
  * starts that arrive while it is being read share that read, and a failed
  * read is forgotten so the next start tries again.
  */
@@ -423,7 +539,7 @@ export function sizeTiming(
   video: PlayableVideo,
   quality: number,
 ): Promise<Timing> {
-  const key = `${video.id}:${quality}`;
+  const key = `${video.mediaId}:${quality}`;
   let timing = timings.get(key);
   if (!timing) {
     const probe = probeTiming(setup, video, quality);
@@ -513,13 +629,20 @@ export async function watermarkedPiece(input: {
   video: PlayableVideo;
   playback: Pick<Playback, "id" | "username" | "code">;
   quality: number;
+  /** The piece's number for this viewer (a clip counts from its start). */
   index: number;
+  piece: PlannedPiece;
   mode: EncodeMode;
 }): Promise<ServedPiece> {
-  const { setup, video, playback, quality, index, mode } = input;
+  const { setup, video, playback, quality, index, piece, mode } = input;
   const started = Date.now();
   const viewer = viewerKey(setup.master, playback.username);
   const key = cacheKey(setup.master);
+  // Cached pieces sit under the video (or clip) watched; a clip's are bound
+  // to its range too, so pieces cut for an older range never decrypt.
+  const cacheId = video.clip
+    ? `${video.id}@${video.clip.start}-${video.clip.end}`
+    : video.id;
 
   for (const tryMode of mode === "normal"
     ? (["normal", "fast"] as const)
@@ -542,7 +665,7 @@ export async function watermarkedPiece(input: {
       const { header, data } = unpackCached(
         decryptBlob(
           key,
-          cacheAad(video.id, viewer, quality, index, tryMode),
+          cacheAad(cacheId, viewer, quality, index, tryMode),
           sealed,
         ),
       );
@@ -563,7 +686,16 @@ export async function watermarkedPiece(input: {
     }
   }
 
-  const plain = await storedPiece(setup, video, quality, index);
+  const parts: Buffer[] = [];
+  for (let i = piece.from; i <= piece.to; i++) {
+    // Consecutive MPEG-TS pieces of one muxer run join into one stream.
+    parts.push(await storedPiece(setup, video, quality, i));
+  }
+  const plain = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+  // A cut in stored time: a size's second 0 is its first piece's start
+  // (the player shifts by it), so source second s is at timing.start + s.
+  const cutting = piece.cutFrom !== null || piece.cutTo !== null;
+  const timing = cutting ? await sizeTiming(setup, video, quality) : null;
   let release: () => void;
   try {
     release = await encoders.acquire(ENCODER_WAIT_MS);
@@ -584,6 +716,14 @@ export async function watermarkedPiece(input: {
           text: watermarkText(playback.username, playback.code),
           seeds: watermarkSeeds(setup.master, playback.id),
           fontFile: FONT_FILE,
+          cut: timing
+            ? {
+                from:
+                  piece.cutFrom === null ? null : timing.start + piece.cutFrom,
+                to: piece.cutTo === null ? null : timing.start + piece.cutTo,
+                hasAudio: timing.hasAudio,
+              }
+            : null,
         }),
       ],
       plain,
@@ -608,7 +748,7 @@ export async function watermarkedPiece(input: {
       temp,
       encryptBlob(
         key,
-        cacheAad(video.id, viewer, quality, index, mode),
+        cacheAad(cacheId, viewer, quality, index, mode),
         packCached({ code: playback.code, mode }, data),
       ),
       { mode: 0o600 },

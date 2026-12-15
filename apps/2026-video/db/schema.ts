@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   bigserial,
   boolean,
@@ -154,10 +155,28 @@ export const videos = pgTable(
     // The video's data key, encrypted with VIDEO_MASTER_KEY
     // (lib/video-crypto.ts). Useless without the master key.
     wrappedKey: text("wrapped_key"),
+    // A clip (切り出し, docs/design.md "Clips"): a time range of a converted
+    // video, with its own title and labels but no files of its own. Ready
+    // from the start, stored_bytes 0 (no quota); its pieces come from the
+    // source. Deleting the source deletes its clips. Clips of clips are not
+    // made (the app checks; source_video_id of the source is null).
+    sourceVideoId: uuid("source_video_id").references(
+      (): AnyPgColumn => videos.id,
+      { onDelete: "cascade" },
+    ),
+    clipStartSeconds: doublePrecision("clip_start_seconds"),
+    clipEndSeconds: doublePrecision("clip_end_seconds"),
   },
   (table) => [
     index("videos_uploaded_by_idx").on(table.uploadedBy),
     index("videos_status_idx").on(table.status),
+    index("videos_source_video_id_idx").on(table.sourceVideoId),
+    check(
+      "videos_clip_range",
+      sql`(${table.sourceVideoId} is null and ${table.clipStartSeconds} is null and ${table.clipEndSeconds} is null)
+        or (${table.sourceVideoId} is not null and ${table.clipStartSeconds} is not null and ${table.clipEndSeconds} is not null
+          and ${table.clipStartSeconds} >= 0 and ${table.clipEndSeconds} > ${table.clipStartSeconds})`,
+    ),
     check(
       "videos_received_within_upload",
       sql`${table.receivedBytes} >= 0 and ${table.receivedBytes} <= ${table.uploadBytes}`,
@@ -196,9 +215,22 @@ export const playbackSessions = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     username: varchar("username", { length: 32 }).notNull(),
-    videoId: uuid("video_id")
-      .notNull()
-      .references(() => videos.id, { onDelete: "cascade" }),
+    // The video (or clip) played; null once it is deleted. The record stays
+    // for the whole 30 days so a watermark code can still be traced, with
+    // what was played kept in the snapshot columns below.
+    videoId: uuid("video_id").references(() => videos.id, {
+      onDelete: "set null",
+    }),
+    // Snapshot taken when the playback starts: the video's id (kept after
+    // it is deleted, no foreign key) and title, and for a clip its source
+    // (id and title) and range in the source's seconds. Null on rows from
+    // before these columns existed.
+    playedVideoId: uuid("played_video_id"),
+    videoTitle: varchar("video_title", { length: 200 }),
+    sourceVideoId: uuid("source_video_id"),
+    sourceTitle: varchar("source_title", { length: 200 }),
+    clipStartSeconds: doublePrecision("clip_start_seconds"),
+    clipEndSeconds: doublePrecision("clip_end_seconds"),
     // Short code in the watermark, so a leaked copy names the playback too.
     code: varchar("code", { length: 8 }).notNull(),
     // The size the player is fetching now (1080p is limited; see design).
@@ -224,6 +256,11 @@ export const playbackSessions = pgTable(
   (table) => [
     index("playback_sessions_username_idx").on(table.username),
     index("playback_sessions_created_at_idx").on(table.createdAt),
+    // The admin pages look playbacks up by watermark code and by video.
+    index("playback_sessions_code_idx").on(table.code),
+    index("playback_sessions_video_id_idx").on(table.videoId),
+    index("playback_sessions_played_video_id_idx").on(table.playedVideoId),
+    index("playback_sessions_source_video_id_idx").on(table.sourceVideoId),
     // The one-open-playback rule, enforced (openPlayback also serializes
     // a user's starts, so the second one ends the first instead of failing).
     uniqueIndex("playback_sessions_open_username_idx")
@@ -271,5 +308,8 @@ export const pieceFetches = pgTable(
       table.createdAt,
     ),
     index("piece_fetches_session_id_idx").on(table.sessionId),
+    // Code search also finds playbacks that served a cached copy, which
+    // carries the code of the playback that made it.
+    index("piece_fetches_watermark_code_idx").on(table.watermarkCode),
   ],
 );

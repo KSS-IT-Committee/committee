@@ -90,9 +90,46 @@ export function watermarkFilter(options: {
   ].join(":");
 }
 
+/** Where to cut a clip's first/last piece, in seconds of the stored timeline. */
+export type PieceCut = {
+  from: number | null;
+  to: number | null;
+  hasAudio: boolean;
+};
+
 /**
- * Arguments for `ffmpeg` reading the plain stored piece on stdin and writing
- * the watermarked fMP4 to stdout. Run it under `nice -n 10`.
+ * How much earlier than asked a cut is made. The stored start time is read
+ * rounded (ffprobe prints microseconds), so a frame that starts exactly at
+ * the cut can seem to start a hair before it and be dropped. 1 ms is far
+ * below a frame (8 ms at 120 fps) and a sound nobody hears.
+ */
+const CUT_TOLERANCE_SECONDS = 0.001;
+
+const seconds = (n: number) => {
+  if (!Number.isFinite(n) || n < 0) throw new Error("bad cut");
+  return Math.max(0, n - CUT_TOLERANCE_SECONDS).toFixed(6);
+};
+
+/**
+ * `start=…:end=…` for the trim/atrim filters (exact to the frame/sample): a
+ * frame starting at the start is kept, one starting at the end is not.
+ */
+function cutRange(cut: PieceCut): string {
+  const parts = [];
+  if (cut.from !== null) parts.push(`start=${seconds(cut.from)}`);
+  if (cut.to !== null) parts.push(`end=${seconds(cut.to)}`);
+  return parts.join(":");
+}
+
+/**
+ * Arguments for `ffmpeg` reading the plain stored piece(s) on stdin and
+ * writing the watermarked fMP4 to stdout. Run it under `nice -n 10`.
+ *
+ * With `cut` (a clip's first or last piece, docs/design.md "Clips"), frames
+ * and sound outside the range are dropped before encoding, so nothing outside
+ * the clip is ever sent: the picture through `trim`, the sound through
+ * `atrim` and re-encoded (copied AAC can only be cut at whole ~21 ms frames).
+ * Timestamps stay on the stored timeline (`-copyts`), like uncut pieces.
  */
 export function pieceEncodeArgs(options: {
   mode: EncodeMode;
@@ -100,9 +137,29 @@ export function pieceEncodeArgs(options: {
   text: string;
   seeds: WatermarkSeeds;
   fontFile: string;
+  cut?: PieceCut | null;
 }): string[] {
   const { preset, crf } = ENCODER[options.mode];
   const threads = String(encoderThreads(options.height));
+  const cut =
+    options.cut && (options.cut.from !== null || options.cut.to !== null)
+      ? options.cut
+      : null;
+  const watermark = watermarkFilter(options);
+  const audio = cut
+    ? cut.hasAudio
+      ? [
+          "-af",
+          `atrim=${cutRange(cut)}`,
+          "-c:a",
+          "aac",
+          "-b:a",
+          "128k",
+          "-ac",
+          "2",
+        ]
+      : []
+    : ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"];
   return [
     "-hide_banner",
     "-loglevel",
@@ -125,7 +182,7 @@ export function pieceEncodeArgs(options: {
     "-filter_threads",
     "1",
     "-vf",
-    watermarkFilter(options),
+    cut ? `trim=${cutRange(cut)},${watermark}` : watermark,
     "-c:v",
     "libx264",
     "-threads",
@@ -145,10 +202,7 @@ export function pieceEncodeArgs(options: {
     "100000",
     "-sc_threshold",
     "0",
-    "-c:a",
-    "copy",
-    "-bsf:a",
-    "aac_adtstoasc",
+    ...audio,
     "-f",
     "mp4",
     "-movflags",

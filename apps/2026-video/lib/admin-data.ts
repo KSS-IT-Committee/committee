@@ -181,6 +181,10 @@ export type VideoRow = {
   /** The converted sizes (480, 720, 1080…); empty until ready. */
   qualities: number[];
   labels: { id: number; name: string }[];
+  /** For a clip (切り出し): its source and range (source seconds). */
+  sourceVideoId: string | null;
+  clipStartSeconds: number | null;
+  clipEndSeconds: number | null;
 };
 
 const VIDEO_COLUMNS = {
@@ -196,6 +200,9 @@ const VIDEO_COLUMNS = {
   createdAt: videos.createdAt,
   durationSeconds: videos.durationSeconds,
   renditions: videos.renditions,
+  sourceVideoId: videos.sourceVideoId,
+  clipStartSeconds: videos.clipStartSeconds,
+  clipEndSeconds: videos.clipEndSeconds,
 };
 
 type VideoColumns = Omit<VideoRow, "labels" | "qualities"> & {
@@ -228,12 +235,42 @@ async function withLabels(rows: VideoColumns[]): Promise<VideoRow[]> {
   }));
 }
 
-/** Every video, newest first. */
+/**
+ * Every video, newest first, each followed by its clips (切り出し) in the
+ * order they start.
+ */
 export async function listVideos(): Promise<VideoRow[]> {
+  const rows = await withLabels(
+    await videoDb
+      .select(VIDEO_COLUMNS)
+      .from(videos)
+      .orderBy(desc(videos.createdAt)),
+  );
+  const clipsBySource = new Map<string, VideoRow[]>();
+  for (const row of rows) {
+    if (row.sourceVideoId === null) continue;
+    const list = clipsBySource.get(row.sourceVideoId) ?? [];
+    list.push(row);
+    clipsBySource.set(row.sourceVideoId, list);
+  }
+  return rows
+    .filter((row) => row.sourceVideoId === null)
+    .flatMap((row) => [
+      row,
+      ...(clipsBySource.get(row.id) ?? []).sort(
+        (a, b) => (a.clipStartSeconds ?? 0) - (b.clipStartSeconds ?? 0),
+      ),
+    ]);
+}
+
+/** A video's clips (切り出し), in the order they start. */
+export async function listClips(sourceId: string): Promise<VideoRow[]> {
+  if (!isUuid(sourceId)) return [];
   const rows = await videoDb
     .select(VIDEO_COLUMNS)
     .from(videos)
-    .orderBy(desc(videos.createdAt));
+    .where(eq(videos.sourceVideoId, sourceId))
+    .orderBy(asc(videos.clipStartSeconds), asc(videos.createdAt));
   return withLabels(rows);
 }
 

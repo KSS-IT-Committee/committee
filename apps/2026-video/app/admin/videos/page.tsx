@@ -4,6 +4,7 @@ import Link from "next/link";
 import { uploaderOrNotFound } from "@/lib/access";
 import { listVideos } from "@/lib/admin-data";
 import { formatSize } from "@/lib/admin-input";
+import { formatTimecode } from "@/lib/clip";
 import { formatDateTime, formatDuration, formatQualities } from "@/lib/format";
 import { storageState } from "@/lib/storage";
 import { VIDEO_STATUS_TEXT } from "@/lib/video-status";
@@ -54,56 +55,74 @@ export default async function VideosPage() {
             </tr>
           </thead>
           <tbody>
-            {videoList.map((video) => (
-              <tr
-                key={video.id}
-                className="border-b border-neutral-200 dark:border-neutral-800"
-              >
-                <td className="py-1">
-                  <Link
-                    href={`/admin/videos/${video.id}`}
-                    className="underline"
-                  >
-                    {video.title}
-                  </Link>
-                </td>
-                <td className="py-1">
-                  {VIDEO_STATUS_TEXT[video.status]}
-                  {video.status === "uploading" &&
-                    `（${Math.floor((video.receivedBytes / video.uploadBytes) * 100)}%）`}
-                  {video.status === "ready" && video.qualities.length > 0 && (
-                    <span className="text-neutral-500">
-                      {" "}
-                      （{formatQualities(video.qualities)}）
-                    </span>
-                  )}
-                  {video.status === "failed" && video.error && (
-                    <span className="line-clamp-2 block text-xs break-all text-red-700 dark:text-red-400">
-                      {video.error}
-                    </span>
-                  )}
-                </td>
-                <td className="py-1">
-                  {video.labels.length === 0
-                    ? "—"
-                    : video.labels.map((label) => label.name).join("、")}
-                </td>
-                <td className="py-1 text-right">
-                  {video.durationSeconds === null
-                    ? "—"
-                    : formatDuration(video.durationSeconds)}
-                </td>
-                <td className="py-1 text-right">
-                  {formatSize(
-                    video.status === "ready"
-                      ? video.storedBytes
-                      : video.uploadBytes,
-                  )}
-                </td>
-                <td className="py-1 font-mono">{video.uploadedBy}</td>
-                <td className="py-1">{formatDateTime(video.createdAt)}</td>
-              </tr>
-            ))}
+            {videoList.map((video) => {
+              const clip = video.sourceVideoId !== null;
+              return (
+                <tr
+                  key={video.id}
+                  className="border-b border-neutral-200 dark:border-neutral-800"
+                >
+                  <td className={clip ? "py-1 pl-6" : "py-1"}>
+                    {clip && <span className="mr-1 text-neutral-500">↳</span>}
+                    <Link
+                      href={`/admin/videos/${video.id}`}
+                      className="underline"
+                    >
+                      {video.title}
+                    </Link>
+                  </td>
+                  <td className="py-1">
+                    {clip ? (
+                      <span className="text-neutral-500">
+                        切り出し{" "}
+                        <span className="font-mono">
+                          {formatTimecode(video.clipStartSeconds ?? 0)}–
+                          {formatTimecode(video.clipEndSeconds ?? 0)}
+                        </span>
+                      </span>
+                    ) : (
+                      VIDEO_STATUS_TEXT[video.status]
+                    )}
+                    {video.status === "uploading" &&
+                      `（${Math.floor((video.receivedBytes / video.uploadBytes) * 100)}%）`}
+                    {!clip &&
+                      video.status === "ready" &&
+                      video.qualities.length > 0 && (
+                        <span className="text-neutral-500">
+                          {" "}
+                          （{formatQualities(video.qualities)}）
+                        </span>
+                      )}
+                    {video.status === "failed" && video.error && (
+                      <span className="line-clamp-2 block text-xs break-all text-red-700 dark:text-red-400">
+                        {video.error}
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-1">
+                    {video.labels.length === 0
+                      ? "—"
+                      : video.labels.map((label) => label.name).join("、")}
+                  </td>
+                  <td className="py-1 text-right">
+                    {video.durationSeconds === null
+                      ? "—"
+                      : formatDuration(video.durationSeconds)}
+                  </td>
+                  <td className="py-1 text-right">
+                    {clip
+                      ? "—"
+                      : formatSize(
+                          video.status === "ready"
+                            ? video.storedBytes
+                            : video.uploadBytes,
+                        )}
+                  </td>
+                  <td className="py-1 font-mono">{video.uploadedBy}</td>
+                  <td className="py-1">{formatDateTime(video.createdAt)}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}

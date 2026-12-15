@@ -1,8 +1,10 @@
+import { clipLength } from "@/lib/clip";
 import { fromOwnPage, json, refuse } from "@/lib/play-http";
-import { defaultQuality, pieceStarts } from "@/lib/play-plan";
+import { defaultQuality } from "@/lib/play-plan";
 import { deliveryKey, makeTicket, ticketKey } from "@/lib/play-token";
 import {
   openPlayback,
+  plannedPieces,
   playableVideo,
   playbackSetup,
   sizeTiming,
@@ -67,7 +69,7 @@ export async function POST(request: Request) {
   // 1080p is admitted here, under the same lock as upgrades (lib/playback).
   const { playback, downgraded } = await openPlayback({
     username: user.username,
-    videoId: video.id,
+    video,
     quality: wanted,
     fallback: lower.length > 0 ? Math.max(...lower) : null,
     userAgent: request.headers.get("user-agent"),
@@ -78,19 +80,27 @@ export async function POST(request: Request) {
     key: deliveryKey(setup.master, playback.id).toString("base64"),
     ticket: makeTicket(ticketKey(setup.master), playback.id, Date.now()),
     title: video.title,
-    duration: video.durationSeconds,
+    duration: video.clip
+      ? clipLength(video.clip.start, video.clip.end)
+      : video.durationSeconds,
+    clip: video.clip !== null,
     quality: playback.quality,
     notice: downgraded
       ? "1080p は混み合っているため、画質を下げて再生します"
       : null,
     mime: pieceMimeType(timings.some((t) => t.hasAudio)),
-    renditions: video.renditions.map((r, i) => ({
-      quality: r.quality,
-      width: r.width,
-      height: r.height,
-      starts: pieceStarts(r.segmentSeconds),
-      seconds: r.segmentSeconds,
-      offset: timings[i].start,
-    })),
+    // A clip's pieces are on its own timeline (0 at its start): the player
+    // shifts what arrives by `offset`, the stored time of that 0.
+    renditions: video.renditions.map((r, i) => {
+      const pieces = plannedPieces(video, r);
+      return {
+        quality: r.quality,
+        width: r.width,
+        height: r.height,
+        starts: pieces.map((p) => p.start),
+        seconds: pieces.map((p) => p.seconds),
+        offset: timings[i].start + (video.clip?.start ?? 0),
+      };
+    }),
   });
 }

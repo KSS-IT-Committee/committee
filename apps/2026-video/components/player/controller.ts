@@ -17,6 +17,8 @@ import type { FromWorker, PlayInfo, RenditionInfo, ToWorker } from "./protocol";
  */
 
 const BEAT_MS = 15_000;
+/** How far past a clip's length a frame may end (see limitWindow). */
+const CLIP_END_SLACK_SECONDS = 0.1;
 const KEEP_BEHIND_SECONDS = 30;
 const RETRY_MAX_MS = 10_000;
 
@@ -31,6 +33,8 @@ const END_TEXT: Record<string, string> = {
   replaced:
     "別のタブまたは端末でこの動画か別の動画の再生が始まったため、ここでの再生を止めました。",
   ended: "再生が終了しました。ページを読み込み直すと再開できます。",
+  deleted: "この動画は削除されました。",
+  changed: "この動画の範囲が変更されました。ページを読み込み直してください。",
 };
 
 const PLAY_ERROR_TEXT =
@@ -128,6 +132,7 @@ export class PlayerController {
           if (superseded()) return;
         }
         buffer.timestampOffset = -next.offset;
+        this.limitWindow(buffer);
       }
     } catch {
       this.stop(PLAY_ERROR_TEXT);
@@ -139,6 +144,21 @@ export class PlayerController {
     if (this.stopped) return;
     this.emit("ready", notice);
     this.pump();
+  }
+
+  /**
+   * A clip's pieces are already cut to its range on the server; the window
+   * only drops a stray past its end. Not at the length itself: MSE drops a
+   * frame whose *end* passes the window, and the last frame's end lands a
+   * hair past the length (timestamp rounding), so it would be lost. Before 0
+   * (the sound's encoder priming) is dropped by default. abort() resets the
+   * window, so this runs again after every switch.
+   */
+  private limitWindow(buffer: SourceBuffer): void {
+    const info = this.info;
+    if (info?.clip && info.duration) {
+      buffer.appendWindowEnd = info.duration + CLIP_END_SLACK_SECONDS;
+    }
   }
 
   private send(message: ToWorker): void {
@@ -205,6 +225,7 @@ export class PlayerController {
         const buffer = media.addSourceBuffer(info.mime);
         buffer.mode = "segments";
         buffer.timestampOffset = -this.rendition.offset;
+        this.limitWindow(buffer);
         this.buffer = buffer;
         this.pump();
       },

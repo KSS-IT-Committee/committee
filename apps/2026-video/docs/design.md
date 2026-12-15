@@ -27,10 +27,23 @@ can be POSTed directly.
 - `/admin/labels/<id>`: add users by pasting usernames (spaces, newlines or
   commas; unknown ones are listed back and the rest still added), remove
   users, rename, delete (removes the label from everyone holding it).
-- `/admin/videos`: every video with its status; `/admin/videos/new` uploads
-  one; `/admin/videos/<id>` changes its title and labels or deletes it. Any
-  uploader may edit or delete any video; its size counts against the
-  uploader who uploaded it.
+- `/admin/videos`: every video with its status, each followed by its clips
+  (切り出し); `/admin/videos/new` uploads one; `/admin/videos/<id>` changes
+  its title and labels or deletes it, and for a converted video makes clips
+  of it (see "Clips"). Any uploader may edit or delete any video or clip; a
+  video's size counts against the uploader who uploaded it. Each video's
+  and clip's page lists its last 10 playbacks (最近の視聴).
+- `/admin/playbacks` (視聴記録): every playback of the last 30 days, newest
+  first, 50 a page: start time, viewer, watermark code, what was played
+  (marked 削除済み when gone; a clip with its source and range), sizes,
+  pieces served / requests refused, last position, how it ended, device.
+  Search by watermark code (exact, any case: read it off a leaked copy); it
+  also finds playbacks that were served a cached piece carrying that code
+  (a cached piece keeps the code of the playback that made it, and each
+  request logs the code it delivered). Filter by viewer and by video (a
+  video's filter includes its clips' playbacks, and works after it is
+  deleted). `/admin/playbacks/<id>` shows one playback with every piece
+  request it made, refusals included, 500 a page with the total.
 - `/admin/uploaders`: add uploaders, change quotas, remove uploaders. Shows
   the sum of all quotas against the 50 GiB video budget and warns past it.
   Nobody can remove themselves, and the last uploader can't be removed; the
@@ -294,8 +307,17 @@ size, user agent, heartbeats, last position, why it ended) and
 `piece_fetches` (one row per piece request from a logged-in user: status,
 cache hit, mode, code, bytes, time taken). The playback and video are empty
 when the request named none of the user's playbacks, and size and piece
-when they were missing or out of range (those get 400). The worker deletes rows older than 30 days. Step 6
-reads them for warnings and automatic blocks.
+when they were missing or out of range (those get 400). The worker deletes
+rows older than 30 days. Step 6 reads them for warnings and automatic
+blocks; uploaders read them on `/admin/playbacks`.
+
+The records outlive the video: deleting a video or clip keeps its playbacks
+for the full 30 days (`playback_sessions.video_id` is `on delete set null`
+since 0004, `piece_fetches` has no foreign keys). Each playback keeps a
+snapshot taken when it starts: the video's id (`played_video_id`, no foreign
+key) and title, and for a clip its source's id and title and its range. Why
+a playback ended: `replaced` (the user started another), `deleted`,
+`changed` (clip range); one with none just stopped being heard from.
 
 **Player** (`components/player/`). A native `<video controls>` fed by MSE.
 It keeps 30 s buffered ahead, one request at a time, drops what is more than
@@ -306,11 +328,7 @@ refetches from the playhead. Pieces are always appended whole.
 `VIDEO_MASTER_KEY`; PR previews get neither, so the player shows why it is
 off (`playbackSetup()` in `lib/playback.ts`) instead of failing.
 
-**For clips (5b).** A clip's first and last piece go through the same
-re-encode with `-ss`/`-t` added, so the trim costs nothing extra; the
-range check sits in step 1 above.
-
-## Clips (切り出し) — planned with step 5
+## Clips (切り出し, step 5b)
 
 A whole video is often shared with a few people first, then parts of it with
 the people who appear in them. A clip is a time range of a converted video,
@@ -331,6 +349,48 @@ with its own title and labels; it is not a new upload or conversion.
   Deleting a video deletes its clips; the delete button says how many.
 - Times are chosen with a preview player on the video's admin page (set
   start / end at the current position) and can be typed as `mm:ss`.
+
+**How it is built.**
+
+- Columns `videos.source_video_id` (cascade), `clip_start_seconds`,
+  `clip_end_seconds` (migration 0004; a check keeps all three null or a
+  valid range). A clip row is `ready` at once with `stored_bytes` 0 and its
+  own `duration_seconds` (end − start); its upload columns copy the
+  source's. The worker never sees it (never queued); the orphan sweep and
+  the cache trim treat its id like any ready video's (it has no folder).
+- `playableVideo` resolves a clip to its source's renditions and data key
+  (`mediaId`), checked against the clip's own labels. The source must still
+  be ready.
+- `plannedPieces` (`lib/clip.ts`) maps the clip onto stored pieces. Middle
+  pieces are served as they are. Around each cut, stored pieces within 0.5 s
+  of it (`CUT_MARGIN_SECONDS`) are concatenated and encoded together: the
+  segment list's times can be ~0.1 s off the real frames, and this way no
+  frame at a cut is missed. The player sees only these pieces, on the clip's
+  own timeline (0 to its length); asking for any other index is a 404,
+  logged like other refusals.
+- The cut is `trim`/`atrim` in the watermark encode, on the stored timeline
+  (`offset` + the clip time, less 1 ms for timestamp rounding). With a cut
+  the sound is re-encoded (AAC 128k) instead of copied; untouched pieces
+  still copy it. The player sets `appendWindowEnd` a little past the length
+  so nothing after the end plays (the server already cut it).
+- Clip times are the times the player shows. The player counts from the
+  stored sound's start, which is ~22 ms before the first picture (the AAC
+  encoder's priming), for whole videos and clips alike; so a cut at 7.5 s
+  starts at the frame the preview shows from 7.5 s.
+- The cache is per clip (`cache/<clip>/…`), and its additional data binds
+  the clip's range: after a range change, pieces cut for the old range no
+  longer open (and the folder is removed).
+- Changing a clip's range ends its open playbacks (`changed`: the player
+  asks to reload); a title or label change does not. Times are typed and
+  shown to the millisecond; a time sent back as the form showed it keeps
+  the stored value (which may have a sub-millisecond part, e.g. an end at
+  the source's length), so saving only the title never moves the range.
+  The range is checked in whole milliseconds after the end is capped to
+  the source's length: at least 1 s.
+- Deleting a video ends the open playbacks of it and its clips (`deleted`,
+  in the same transaction as the delete): their next request or heartbeat
+  gets 409 and the player says the video was deleted. Then its files and
+  every clip's cache are removed.
 
 ## Protection model
 

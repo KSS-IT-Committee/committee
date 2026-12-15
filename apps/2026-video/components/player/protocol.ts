@@ -20,6 +20,8 @@ export type PlayInfo = {
   sessionId: string;
   title: string;
   duration: number | null;
+  /** A clip (切り出し): the timeline ends exactly at `duration`. */
+  clip: boolean;
   quality: number;
   notice: string | null;
   mime: string;

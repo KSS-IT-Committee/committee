@@ -9,7 +9,14 @@ import { PlayerController, type PlayerState } from "./controller";
  * (/admin/videos/<id>): the browser's own controls plus a size picker.
  * Everything else is in controller.ts and piece-worker.ts.
  */
-export function Player({ videoId }: { videoId: string }) {
+export function Player({
+  videoId,
+  onVideo,
+}: {
+  videoId: string;
+  /** Hands the <video> element out (the clip form reads its position). */
+  onVideo?: (video: HTMLVideoElement | null) => void;
+}) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const controllerRef = useRef<PlayerController | null>(null);
   const [state, setState] = useState<PlayerState>({
@@ -24,11 +31,13 @@ export function Player({ videoId }: { videoId: string }) {
     if (!video) return;
     const controller = new PlayerController(video, videoId, setState);
     controllerRef.current = controller;
+    onVideo?.(video);
     return () => {
+      onVideo?.(null);
       controller.destroy();
       controllerRef.current = null;
     };
-  }, [videoId]);
+  }, [videoId, onVideo]);
 
   return (
     <div className="space-y-2">
