@@ -14,7 +14,9 @@
     "typecheck": "(next typegen || true) && tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "add-uploader": "node scripts/add-uploader.mjs"
+    "add-uploader": "node scripts/add-uploader.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@kss/db": "*",

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { asc, eq } from "drizzle-orm";
+import { notFound } from "next/navigation";
 import { cache } from "react";
 
 import { labels, uploaders, userLabels } from "@/db/schema";
@@ -57,5 +58,17 @@ export async function requireUploader(): Promise<Viewer> {
   if (!viewer?.isUploader) {
     throw new Error("この操作にはアップローダーの権限が必要です");
   }
+  return viewer;
+}
+
+/**
+ * For admin pages: the viewer when they are an uploader, otherwise a 404, so
+ * nobody else learns the pages exist. Every admin page calls it itself;
+ * layouts are not re-run on every navigation, so a layout check alone would
+ * not be enough.
+ */
+export async function uploaderOrNotFound(): Promise<Viewer> {
+  const viewer = await getViewer();
+  if (!viewer?.isUploader) notFound();
   return viewer;
 }

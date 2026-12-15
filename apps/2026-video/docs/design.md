@@ -13,8 +13,29 @@ contract the code follows; change it here first.
   user can hold several labels. Users without a label see nothing.
 - **Uploaders** (the admins): upload and delete videos, manage labels and who
   holds them, set quotas, read the viewing logs, and lift automatic blocks.
-  The first uploader is inserted by hand with SQL; after that, uploaders are
-  managed from the web page.
+  The first uploader is added with `scripts/add-uploader.mjs` (below); after
+  that, uploaders are managed from the web page.
+
+## Admin pages (`/admin`)
+
+Uploaders only; everyone else, logged in or not, gets a 404 so the pages'
+existence isn't revealed. Every page checks this itself (`uploaderOrNotFound`)
+and every server action in `app/admin/actions.ts` checks again, since actions
+can be POSTed directly.
+
+- `/admin/labels`: create labels, with how many users hold each.
+- `/admin/labels/<id>`: add users by pasting usernames (spaces, newlines or
+  commas; unknown ones are listed back and the rest still added), remove
+  users, rename, delete (removes the label from everyone holding it).
+- `/admin/uploaders`: add uploaders, change quotas, remove uploaders. Shows
+  the sum of all quotas against the 50 GiB video budget and warns past it.
+  Nobody can remove themselves, and the last uploader can't be removed; the
+  removal re-checks both under a row lock, so two uploaders removing each
+  other at once leaves one.
+
+Usernames are checked against `appdata.users` before they are stored (there
+is no foreign key across the two databases). `created_by` records which
+uploader added a label holder or an uploader.
 
 ## Databases
 
@@ -112,7 +133,8 @@ The 196 GB disk had ~29 GB in use after pruning old Docker images, and the
 server's health check warns on Discord at 85%. Superseded images pile up
 again between prunes, so the budget leaves room for that.
 
-- Converted videos: 50 GB in total; 10 GB per uploader by default (editable).
+- Converted videos: 50 GiB in total, split between uploaders as quotas
+  (10 GiB each by default; editable on `/admin/uploaders`).
 - Per-viewer cache: 25 GB, least recently watched evicted first.
 - Uploads waiting for conversion: 15 GB, which is also the largest upload.
 - Uploads are refused when the disk has less than 40 GB free.
