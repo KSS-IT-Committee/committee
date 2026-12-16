@@ -1,3 +1,4 @@
+import { BLOCKED_TEXT } from "@/lib/alert-rules";
 import {
   BUFFER_AHEAD_SECONDS,
   FAST_BELOW_SECONDS,
@@ -35,6 +36,7 @@ const END_TEXT: Record<string, string> = {
   ended: "再生が終了しました。ページを読み込み直すと再開できます。",
   deleted: "この動画は削除されました。",
   changed: "この動画の範囲が変更されました。ページを読み込み直してください。",
+  blocked: BLOCKED_TEXT,
 };
 
 const PLAY_ERROR_TEXT =
@@ -45,6 +47,7 @@ const START_TEXT: Record<string, string> = {
   disabled: "この環境では再生できません。",
   unavailable:
     "動画を読み込めませんでした。しばらくしてからやり直してください。",
+  blocked: BLOCKED_TEXT,
 };
 
 export class PlayerController {

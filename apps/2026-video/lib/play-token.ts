@@ -39,6 +39,30 @@ export function makeTicket(
   return `${expires}.${sig}`;
 }
 
+/**
+ * What is wrong with `ticket`, or null when it was made for this playback
+ * and has not expired. `expired`: ours, but too old (a player whose
+ * heartbeat lagged, e.g. after sleep). `forged`: missing, malformed or not
+ * signed by us for this playback — the player never sends one of those
+ * (step 6 counts both, lib/alert-rules.ts).
+ */
+export function ticketProblem(
+  key: Buffer,
+  sessionId: string,
+  ticket: string | null,
+  nowMs: number,
+): "expired" | "forged" | null {
+  const match = /^(\d{10})\.([A-Za-z0-9_-]{43})$/.exec(ticket ?? "");
+  if (!match) return "forged";
+  const expires = Number(match[1]);
+  const want = mac(key, `${sessionId}.${expires}`);
+  const got = Buffer.from(match[2], "base64url");
+  if (got.length !== want.length || !timingSafeEqual(got, want)) {
+    return "forged";
+  }
+  return expires * 1000 < nowMs ? "expired" : null;
+}
+
 /** Whether `ticket` was made for this playback and has not expired. */
 export function checkTicket(
   key: Buffer,
@@ -46,13 +70,7 @@ export function checkTicket(
   ticket: string | null,
   nowMs: number,
 ): boolean {
-  const match = /^(\d{10})\.([A-Za-z0-9_-]{43})$/.exec(ticket ?? "");
-  if (!match) return false;
-  const expires = Number(match[1]);
-  if (expires * 1000 < nowMs) return false;
-  const want = mac(key, `${sessionId}.${expires}`);
-  const got = Buffer.from(match[2], "base64url");
-  return got.length === want.length && timingSafeEqual(got, want);
+  return ticketProblem(key, sessionId, ticket, nowMs) === null;
 }
 
 /** The key the pieces of one playback are sent under. */

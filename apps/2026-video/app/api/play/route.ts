@@ -1,3 +1,4 @@
+import { activeBlock } from "@/lib/blocks";
 import { clipLength } from "@/lib/clip";
 import { fromOwnPage, json, refuse } from "@/lib/play-http";
 import { defaultQuality } from "@/lib/play-plan";
@@ -31,6 +32,8 @@ export async function POST(request: Request) {
 
   const user = await getCurrentUser();
   if (!user) return refuse(404, "not-found");
+  // Blocked from every video (step 6): checked again when opening.
+  if (await activeBlock(user.username)) return refuse(403, "blocked");
 
   let body: unknown;
   try {
@@ -67,13 +70,15 @@ export async function POST(request: Request) {
   }
 
   // 1080p is admitted here, under the same lock as upgrades (lib/playback).
-  const { playback, downgraded } = await openPlayback({
+  const opened = await openPlayback({
     username: user.username,
     video,
     quality: wanted,
     fallback: lower.length > 0 ? Math.max(...lower) : null,
     userAgent: request.headers.get("user-agent"),
   });
+  if (opened.blocked) return refuse(403, "blocked");
+  const { playback, downgraded } = opened;
 
   return json({
     sessionId: playback.id,

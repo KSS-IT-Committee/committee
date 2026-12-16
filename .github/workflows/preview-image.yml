@@ -169,6 +169,15 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pull BuildKit and every Docker Hub base image through Google's
+          # public Docker Hub mirror: anonymous Docker Hub pulls from shared
+          # runner IPs get refused ("too many failed login attempts", 429),
+          # which failed every build. Images pinned by digest stay exact.
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -243,6 +252,15 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pull BuildKit and every Docker Hub base image through Google's
+          # public Docker Hub mirror: anonymous Docker Hub pulls from shared
+          # runner IPs get refused ("too many failed login attempts", 429),
+          # which failed every build. Images pinned by digest stay exact.
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -295,6 +313,15 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Pull BuildKit and every Docker Hub base image through Google's
+          # public Docker Hub mirror: anonymous Docker Hub pulls from shared
+          # runner IPs get refused ("too many failed login attempts", 429),
+          # which failed every build. Images pinned by digest stay exact.
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Tag current :main as sha-<short>
         env:

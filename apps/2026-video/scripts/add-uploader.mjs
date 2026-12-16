@@ -203,20 +203,24 @@ try {
     );
   }
 
-  // created_by stays NULL: added by hand, not by another uploader.
-  const inserted =
-    quotaBytes === undefined
-      ? await video`
+  // created_by stays NULL: added by hand, not by another uploader. Under the
+  // per-user lock the worker takes to block someone (worker/alerts.ts), so
+  // the grant and a block decision happen in a defined order.
+  const inserted = await video.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(1, hashtext(${username}))`;
+    return quotaBytes === undefined
+      ? tx`
           insert into uploaders (username) values (${username})
           on conflict (username) do nothing
           returning quota_bytes
         `
-      : await video`
+      : tx`
           insert into uploaders (username, quota_bytes)
           values (${username}, ${quotaBytes})
           on conflict (username) do nothing
           returning quota_bytes
         `;
+  });
 
   if (inserted.length === 0) {
     const [existing] = await video`

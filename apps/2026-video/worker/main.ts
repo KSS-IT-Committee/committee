@@ -5,12 +5,16 @@
  * with ffmpeg, encrypts each piece, stores them under VIDEO_STORAGE_DIR and
  * marks the video ready. Every 10 minutes it also deletes viewing logs older
  * than 30 days and keeps the per-viewer cache under budget
- * (worker/housekeeping.ts). Run with Node's TypeScript type stripping:
+ * (worker/housekeeping.ts), and every 20 s it checks the viewing log for
+ * suspicious patterns, raising warnings and blocks (worker/alerts.ts). Run
+ * with Node's TypeScript type stripping:
  *
  *   node worker/main.ts
  *
  * Env: VIDEO_DATABASE_URL, VIDEO_STORAGE_DIR, VIDEO_MASTER_KEY, optionally
- * VIDEO_WORKER_THREADS and VIDEO_CACHE_BYTES (default 25 GB).
+ * VIDEO_WORKER_THREADS, VIDEO_CACHE_BYTES (default 25 GB),
+ * DISCORD_WEBHOOK_URL (warnings to Discord; not sent when unset) and
+ * VIDEO_PUBLIC_ORIGIN (e.g. https://video.kss-it.com, for links in them).
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
@@ -43,7 +47,13 @@ import {
   workPath,
   workRoot,
 } from "../lib/video-layout.ts";
-import { DEFAULT_CACHE_BYTES, purgeLogs, tidyCache } from "./housekeeping.ts";
+import { purgeAlerts, runDetection, sendNotifications } from "./alerts.ts";
+import {
+  DEFAULT_CACHE_BYTES,
+  LOG_DAYS,
+  purgeLogs,
+  tidyCache,
+} from "./housekeeping.ts";
 import {
   chooseRenditions,
   ffmpegArgs,
@@ -62,6 +72,34 @@ const CACHE_BUDGET =
   Number(process.env.VIDEO_CACHE_BYTES) > 0
     ? Number(process.env.VIDEO_CACHE_BYTES)
     : DEFAULT_CACHE_BYTES;
+/** Warnings and blocks: how often the viewing log is checked (alerts.ts). */
+const DETECT_MS = timerMs(process.env.VIDEO_DETECT_MS, 20_000);
+/** How often due Discord messages are sent (alerts.ts, notify.ts). */
+const NOTIFY_MS = 10_000;
+
+/**
+ * A timer interval from the env: a whole number of ms from 1 s up to the
+ * largest delay Node's timers take (larger ones fire after 1 ms), else
+ * `fallback`.
+ */
+function timerMs(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1_000 && n <= 2_147_483_647 ? n : fallback;
+}
+/** Discord (notify.ts); unset in PR previews and local runs: not sent. */
+const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK_URL?.trim() || null;
+/** The app's public origin, for links in Discord messages (optional). */
+const PUBLIC_ORIGIN = publicOrigin(process.env.VIDEO_PUBLIC_ORIGIN);
+
+function publicOrigin(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return /^https?:$/.test(url.protocol) ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
 
 /** A failure retrying won't fix (the file isn't a usable video). */
 class NotAVideo extends Error {}
@@ -445,14 +483,77 @@ async function housekeeping(): Promise<void> {
   tidying = true;
   try {
     const purged = await purgeLogs(sql);
+    const closed = await purgeAlerts(sql, LOG_DAYS);
     const cache = await tidyCache(sql, storage, CACHE_BUDGET);
-    if (purged.logs || purged.playbacks || cache.evicted || cache.dropped) {
-      log("housekeeping", { ...purged, ...cache });
+    if (
+      purged.logs ||
+      purged.playbacks ||
+      closed.alerts ||
+      closed.blocks ||
+      cache.evicted ||
+      cache.dropped
+    ) {
+      log("housekeeping", {
+        ...purged,
+        closedAlerts: closed.alerts,
+        liftedBlocks: closed.blocks,
+        ...cache,
+      });
     }
   } catch (error) {
     log("housekeeping failed", { error: (error as Error).message });
   } finally {
     tidying = false;
+  }
+}
+
+/**
+ * Warnings and automatic blocks (alerts.ts), on a timer of its own: a block
+ * should not wait for a conversion to finish. A failed round is logged and
+ * the next one tries again.
+ */
+let detecting = false;
+async function detection(): Promise<void> {
+  if (detecting || stopping) return;
+  detecting = true;
+  try {
+    const found = await runDetection(sql);
+    if (found.newAlerts || found.blocked.length) {
+      log("alerts", {
+        findings: found.findings,
+        newAlerts: found.newAlerts,
+        blocked: found.blocked,
+      });
+    }
+  } catch (error) {
+    log("detection failed", { error: (error as Error).message });
+  } finally {
+    detecting = false;
+  }
+}
+
+/**
+ * Discord, on its own timer too, one round at a time: a slow or failing
+ * webhook delays only the messages, never detection or blocking.
+ */
+let notifying = false;
+let warnedNoWebhook = false;
+async function notification(): Promise<void> {
+  if (notifying || stopping) return;
+  notifying = true;
+  try {
+    const sent = await sendNotifications(sql, DISCORD_WEBHOOK, PUBLIC_ORIGIN);
+    if (sent.skipped && !warnedNoWebhook) {
+      warnedNoWebhook = true;
+      log("discord: DISCORD_WEBHOOK_URL is not set; not sending warnings", {
+        skipped: sent.skipped,
+      });
+    }
+    if (sent.sent || sent.failed || sent.summarized) log("discord", sent);
+  } catch (error) {
+    log("notification failed", { error: (error as Error).message });
+  } finally {
+    notifying = false;
   }
 }
 
@@ -464,6 +565,9 @@ async function main(): Promise<void> {
   log("ready", { storage });
   void housekeeping();
   const tidyTimer = setInterval(() => void housekeeping(), HOUSEKEEPING_MS);
+  void detection();
+  const detectTimer = setInterval(() => void detection(), DETECT_MS);
+  const notifyTimer = setInterval(() => void notification(), NOTIFY_MS);
   while (!stopping) {
     let job: { id: string; attempts: number } | null = null;
     try {
@@ -475,6 +579,8 @@ async function main(): Promise<void> {
     else await sleep(POLL_MS);
   }
   clearInterval(tidyTimer);
+  clearInterval(detectTimer);
+  clearInterval(notifyTimer);
   await sql.end({ timeout: 5 });
   log("stopped");
 }

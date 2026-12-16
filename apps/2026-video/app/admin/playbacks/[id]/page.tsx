@@ -2,11 +2,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { playbackState, PlayedVideo } from "@/components/admin/PlaybackTable";
+import {
+  BlockBadge,
+  playbackState,
+  PlayedVideo,
+} from "@/components/admin/PlaybackTable";
 import { uploaderOrNotFound } from "@/lib/access";
 import { formatSize } from "@/lib/admin-input";
 import { formatDateTime, formatDuration, formatQualities } from "@/lib/format";
 import {
+  FETCH_REASON_TEXT,
   FETCH_STATUS_TEXT,
   FETCHES_PER_PAGE,
   getPlaybackRecord,
@@ -85,6 +90,7 @@ export default async function PlaybackPage({
           >
             {record.username}
           </Link>
+          <BlockBadge username={record.username} blocked={record.userBlocked} />
         </dd>
         <dt className="text-neutral-500">透かしのコード</dt>
         <dd className="font-mono">{record.code}</dd>
@@ -188,7 +194,10 @@ export default async function PlaybackPage({
                           : "py-0.5 text-red-700 dark:text-red-400"
                       }
                     >
-                      {fetch.status} {FETCH_STATUS_TEXT[fetch.status] ?? ""}
+                      {fetch.status}{" "}
+                      {fetch.reason
+                        ? (FETCH_REASON_TEXT[fetch.reason] ?? fetch.reason)
+                        : (FETCH_STATUS_TEXT[fetch.status] ?? "")}
                     </td>
                     <td className="py-0.5">
                       {fetch.status !== 200

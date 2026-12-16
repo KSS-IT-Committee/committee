@@ -8,6 +8,7 @@ import {
   makeTicket,
   newPlaybackCode,
   ticketKey,
+  ticketProblem,
   viewerKey,
   watermarkSeeds,
 } from "./play-token";
@@ -40,6 +41,24 @@ describe("tickets", () => {
     );
     expect(checkTicket(key, id, null, now)).toBe(false);
     expect(checkTicket(key, id, "garbage", now)).toBe(false);
+  });
+
+  it("tell an expired ticket of ours from a forged one", () => {
+    expect(ticketProblem(key, id, ticket, now)).toBeNull();
+    expect(ticketProblem(key, id, ticket, now + 91_000)).toBe("expired");
+    const [expires, sig] = ticket.split(".");
+    expect(ticketProblem(key, id, `${Number(expires) + 600}.${sig}`, now)).toBe(
+      "forged",
+    );
+    // Forged stays forged after the expiry too.
+    expect(
+      ticketProblem(key, id, `${expires}.${"A".repeat(43)}`, now + 91_000),
+    ).toBe("forged");
+    expect(ticketProblem(key, id.replace("0b", "0c"), ticket, now)).toBe(
+      "forged",
+    );
+    expect(ticketProblem(key, id, null, now)).toBe("forged");
+    expect(ticketProblem(key, id, "", now)).toBe("forged");
   });
 });
 

@@ -3,9 +3,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { BlockedNotice } from "@/components/BlockedNotice";
 import { LoginLink } from "@/components/LoginLink";
 import { Player } from "@/components/player/Player";
 import { getViewer } from "@/lib/access";
+import { activeBlock } from "@/lib/blocks";
 import { formatDuration } from "@/lib/format";
 import { playableVideo, playbackSetup } from "@/lib/playback";
 
@@ -31,6 +33,8 @@ export default async function WatchPage({
   const video = await playableVideo(viewer.username, (await params).id);
   if (!video) notFound();
   const setup = playbackSetup();
+  // A blocked viewer sees why instead of a player that can't start.
+  const block = await activeBlock(viewer.username);
 
   return (
     <section className="space-y-4">
@@ -38,7 +42,9 @@ export default async function WatchPage({
         ← 動画一覧
       </Link>
       <h1 className="text-2xl font-bold">{video.title}</h1>
-      {setup.enabled ? (
+      {block ? (
+        <BlockedNotice />
+      ) : setup.enabled ? (
         <Player videoId={video.id} />
       ) : (
         <p className="text-amber-700 dark:text-amber-400">{setup.reason}</p>

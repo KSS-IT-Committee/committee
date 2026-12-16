@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
@@ -24,6 +24,9 @@ import { videoDb } from "@/lib/video-db";
  * direct POST, not only through these pages, so every one checks the caller
  * itself (the pages' checks only gate rendering).
  */
+
+/** Same key as USER_LOCK in lib/playback.ts and worker/alerts.ts. */
+const USER_LOCK = 1;
 
 const NOT_ALLOWED: ActionState = {
   ok: false,
@@ -236,15 +239,23 @@ export async function addUploader(
     };
   }
 
-  const inserted = await videoDb
-    .insert(uploaders)
-    .values({
-      username: username.value,
-      quotaBytes: quota.value,
-      createdBy: viewer.username,
-    })
-    .onConflictDoNothing()
-    .returning({ username: uploaders.username });
+  // Under the per-user lock the worker takes to block someone, so the grant
+  // and a block decision happen in a defined order (uploaders are never
+  // blocked automatically; worker/alerts.ts).
+  const inserted = await videoDb.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(${USER_LOCK}, hashtext(${username.value}))`,
+    );
+    return tx
+      .insert(uploaders)
+      .values({
+        username: username.value,
+        quotaBytes: quota.value,
+        createdBy: viewer.username,
+      })
+      .onConflictDoNothing()
+      .returning({ username: uploaders.username });
+  });
   if (inserted.length === 0) {
     return {
       ok: false,

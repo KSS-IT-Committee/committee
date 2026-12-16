@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { uploaderOrNotFound } from "@/lib/access";
+import { openAlertCounts } from "@/lib/blocks";
 
 export default async function AdminLayout({
   children,
@@ -10,6 +11,7 @@ export default async function AdminLayout({
   // Each page checks again (see uploaderOrNotFound); this one keeps the
   // navigation itself from rendering for anyone else.
   const viewer = await uploaderOrNotFound();
+  const { open } = await openAlertCounts();
 
   return (
     <div className="space-y-6">
@@ -28,6 +30,17 @@ export default async function AdminLayout({
         </Link>
         <Link href="/admin/uploaders" className="underline">
           アップローダー
+        </Link>
+        <Link href="/admin/warnings" className="underline">
+          警告
+          {open > 0 && (
+            <span
+              className="ml-1 rounded-full bg-red-600 px-1.5 text-xs text-white no-underline"
+              aria-label={`未対応 ${open} 件`}
+            >
+              {open}
+            </span>
+          )}
         </Link>
         <span className="ml-auto text-neutral-500">
           管理者: <span className="font-mono">{viewer.username}</span>

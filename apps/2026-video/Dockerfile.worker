@@ -27,9 +27,11 @@ ENV VIDEO_STORAGE_DIR=/app/files
 COPY --from=deps /repo/node_modules/postgres ./node_modules/postgres
 RUN echo '{"type":"module","private":true}' > package.json && \
     mkdir -p /app/files && chown worker:nodejs /app/files
-COPY apps/2026-video/lib/video-crypto.ts apps/2026-video/lib/video-layout.ts ./lib/
+COPY apps/2026-video/lib/video-crypto.ts apps/2026-video/lib/video-layout.ts \
+     apps/2026-video/lib/alert-rules.ts ./lib/
 COPY apps/2026-video/worker/main.ts apps/2026-video/worker/plan.ts \
-     apps/2026-video/worker/housekeeping.ts ./worker/
+     apps/2026-video/worker/housekeeping.ts apps/2026-video/worker/alerts.ts \
+     apps/2026-video/worker/detect.ts apps/2026-video/worker/notify.ts ./worker/
 USER worker
 # tini forwards SIGTERM to Node (which stops ffmpeg and requeues the video)
 # and reaps any stray children.

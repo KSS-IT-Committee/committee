@@ -1,10 +1,10 @@
 import { fromOwnPage, NO_STORE, refuse } from "@/lib/play-http";
 import { WindowLimiter } from "@/lib/play-plan";
 import {
-  checkTicket,
   deliveryAad,
   deliveryKey,
   ticketKey,
+  ticketProblem,
 } from "@/lib/play-token";
 import {
   claimPiece,
@@ -25,8 +25,10 @@ import { encryptBlob } from "@/lib/video-crypto";
  *
  * One ~4 s piece, watermarked for the viewer and encrypted with the
  * playback's delivery key; the player's Web Worker opens it. Every request
- * from a logged-in user is logged, refused or not (piece_fetches). docs/
- * design.md, "Watching".
+ * from a logged-in user is logged, refused or not (piece_fetches), with
+ * why it was refused and where the player last said it was: the worker
+ * reads that log for warnings and blocks (worker/alerts.ts). docs/
+ * design.md, "Watching" and "Warnings and blocks".
  */
 
 export const dynamic = "force-dynamic";
@@ -50,6 +52,9 @@ function wholeNumber(value: string | null, max: number): number | null {
 }
 
 export async function GET(request: Request, { params }: Context) {
+  // Logged as the request's time, not when its line is written after the
+  // piece was made: the detectors read the order requests came in.
+  const requestedAt = new Date();
   const setup = playbackSetup();
   if (!setup.enabled) return refuse(503, "disabled");
   // Nobody to log a refusal against without a login.
@@ -64,6 +69,11 @@ export async function GET(request: Request, { params }: Context) {
   const found = await getPlayback(id);
   const playback = found?.username === user.username ? found : null;
 
+  // Where the player last said it was, and how long ago.
+  const beatAge = playback?.lastHeartbeatAt
+    ? Math.max(0, (Date.now() - playback.lastHeartbeatAt.getTime()) / 1000)
+    : null;
+  let pieceStart: number | null = null;
   const log = (status: number, extra: object = {}) =>
     logPieceFetch({
       sessionId: playback?.id ?? null,
@@ -72,28 +82,42 @@ export async function GET(request: Request, { params }: Context) {
       quality,
       pieceIndex: index,
       status,
+      pieceStartSeconds: pieceStart,
+      reportedPositionSeconds: playback?.positionSeconds ?? null,
+      beatAgeSeconds: beatAge,
+      beatCount: playback?.heartbeats ?? null,
+      createdAt: requestedAt,
       ...extra,
     });
-  const refuseLogged = async (status: number, reason: string) => {
-    await log(status);
+  /** Refuse with `reason`; `logged` is what the log keeps, if more exact. */
+  const refuseLogged = async (
+    status: number,
+    reason: string,
+    logged: string = reason,
+  ) => {
+    await log(status, { reason: logged.slice(0, 24) });
     return refuse(status, reason);
   };
 
-  if (!fromOwnPage(request)) return refuseLogged(403, "forbidden");
+  if (!fromOwnPage(request)) {
+    // A browser always says where a request came from: `cross-site` is
+    // another site sending the viewer here (it carries their cookie), so it
+    // is logged but counts against nobody. No header at all is not a browser.
+    const site = request.headers.get("sec-fetch-site");
+    return refuseLogged(403, "forbidden", site ? "cross-site" : "forbidden");
+  }
   if (quality === null || quality === 0 || index === null) {
     return refuseLogged(400, "bad-request");
   }
   if (!playback) return refuseLogged(404, "not-found");
-  if (
-    !checkTicket(
-      ticketKey(setup.master),
-      playback.id,
-      url.searchParams.get("t"),
-      Date.now(),
-    )
-  ) {
-    return refuseLogged(403, "ticket");
-  }
+  const problem = ticketProblem(
+    ticketKey(setup.master),
+    playback.id,
+    url.searchParams.get("t"),
+    Date.now(),
+  );
+  // The player renews either kind the same way; the log tells them apart.
+  if (problem) return refuseLogged(403, "ticket", `ticket-${problem}`);
   if (playback.endedAt) {
     return refuseLogged(409, playback.endReason ?? "ended");
   }
@@ -105,11 +129,12 @@ export async function GET(request: Request, { params }: Context) {
   const piece =
     video && rendition ? plannedPieces(video, rendition)[index] : undefined;
   if (!video || !piece) return refuseLogged(404, "not-found");
+  pieceStart = piece.start;
   if (!pieceLimiter.take(playback.id, Date.now())) {
     return refuseLogged(429, "rate");
   }
   const running = inFlight.get(playback.id) ?? 0;
-  if (running >= MAX_IN_FLIGHT) return refuseLogged(429, "rate");
+  if (running >= MAX_IN_FLIGHT) return refuseLogged(429, "rate", "parallel");
 
   inFlight.set(playback.id, running + 1);
   try {
@@ -146,8 +171,9 @@ export async function GET(request: Request, { params }: Context) {
     if (!(error instanceof EncodersBusy)) {
       console.error("piece failed", { id: playback.id, quality, index, error });
     }
-    await log(503);
-    return refuse(503, error instanceof EncodersBusy ? "busy" : "unavailable");
+    const reason = error instanceof EncodersBusy ? "busy" : "unavailable";
+    await log(503, { reason });
+    return refuse(503, reason);
   } finally {
     const left = (inFlight.get(playback.id) ?? 1) - 1;
     if (left > 0) inFlight.set(playback.id, left);

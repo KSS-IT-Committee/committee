@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { AlertNotice } from "@/components/admin/AlertNotice";
 import { uploaderOrNotFound } from "@/lib/access";
 import { listVideos } from "@/lib/admin-data";
 import { formatSize } from "@/lib/admin-input";
@@ -18,6 +19,7 @@ export default async function VideosPage() {
 
   return (
     <section className="space-y-6">
+      <AlertNotice />
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-2xl font-bold">動画</h1>

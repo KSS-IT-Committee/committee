@@ -15,6 +15,7 @@ import { and, desc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { pieceFetches, playbackSessions, videos } from "@/db/schema";
+import { activeBlock } from "@/lib/blocks";
 import { clipPieces, type PlannedPiece, wholePieces } from "@/lib/clip";
 import { pipeThrough } from "@/lib/ffmpeg";
 import { pieceStarts, Slots } from "@/lib/play-plan";
@@ -278,6 +279,8 @@ async function count1080(tx: Tx, except: SQL): Promise<number> {
  * partial unique index on open playbacks backs that up. A 1080p start is
  * admitted under the reservation lock, counting only other users' playbacks
  * (the user's own is about to end); with no room it opens at `fallback`.
+ * A blocked user gets nothing: checked under the same per-user lock the
+ * worker takes to block (worker/alerts.ts), so no start slips in between.
  */
 export async function openPlayback(input: {
   username: string;
@@ -285,11 +288,15 @@ export async function openPlayback(input: {
   quality: number;
   fallback: number | null;
   userAgent: string | null;
-}): Promise<{ playback: Playback; downgraded: boolean }> {
+}): Promise<
+  | { blocked: true }
+  | { blocked: false; playback: Playback; downgraded: boolean }
+> {
   return videoDb.transaction(async (tx) => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(${USER_LOCK}, hashtext(${input.username}))`,
     );
+    if (await activeBlock(input.username, tx)) return { blocked: true };
     let quality = input.quality;
     let downgraded = false;
     if (quality >= 1080 && input.fallback !== null) {
@@ -329,7 +336,7 @@ export async function openPlayback(input: {
         userAgent: input.userAgent?.slice(0, 300) ?? null,
       })
       .returning();
-    return { playback, downgraded };
+    return { blocked: false, playback, downgraded };
   });
 }
 
@@ -466,10 +473,7 @@ export async function recordHeartbeat(
   return row ? null : endedOrGone(id);
 }
 
-export type FetchLog = Omit<
-  typeof pieceFetches.$inferInsert,
-  "id" | "createdAt"
->;
+export type FetchLog = Omit<typeof pieceFetches.$inferInsert, "id">;
 
 /** Add a line to the viewing log; a failure here never fails the request. */
 export async function logPieceFetch(entry: FetchLog): Promise<void> {
