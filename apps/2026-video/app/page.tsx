@@ -1,8 +1,11 @@
 import { getLoginBaseUrl } from "@kss/shared/session-cookie";
 import Link from "next/link";
 
+import { AlertNotice } from "@/components/admin/AlertNotice";
+import { BlockedNotice } from "@/components/BlockedNotice";
 import { LoginLink } from "@/components/LoginLink";
 import { getViewer } from "@/lib/access";
+import { activeBlock, openAlertCounts } from "@/lib/blocks";
 import { formatDuration } from "@/lib/format";
 import { listWatchable } from "@/lib/playback";
 
@@ -19,7 +22,11 @@ export default async function Home() {
     );
   }
 
-  const videoList = await listWatchable(viewer.username);
+  const [videoList, block, alertCounts] = await Promise.all([
+    listWatchable(viewer.username),
+    activeBlock(viewer.username),
+    viewer.isUploader ? openAlertCounts() : null,
+  ]);
 
   return (
     <section className="space-y-4">
@@ -28,6 +35,7 @@ export default async function Home() {
         <span className="font-mono">{viewer.username}</span> としてログイン中
         {viewer.isUploader && "（アップローダー）"}
       </p>
+      {block && <BlockedNotice />}
       {viewer.isUploader && (
         <nav className="flex flex-wrap gap-4">
           <Link href="/admin/videos" className="underline">
@@ -42,8 +50,15 @@ export default async function Home() {
           <Link href="/admin/uploaders" className="underline">
             アップローダーの管理
           </Link>
+          <Link href="/admin/warnings" className="underline">
+            警告
+            {alertCounts &&
+              alertCounts.open > 0 &&
+              `（未対応 ${alertCounts.open}）`}
+          </Link>
         </nav>
       )}
+      {viewer.isUploader && <AlertNotice />}
       {videoList.length > 0 ? (
         <div className="space-y-2">
           <h2 className="font-semibold">見られる動画</h2>

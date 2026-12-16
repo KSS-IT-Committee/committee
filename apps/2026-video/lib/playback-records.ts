@@ -54,6 +54,8 @@ export type PlaybackRecord = {
   served: number;
   refused: number;
   qualities: number[];
+  /** The viewer is blocked now (step 6), whatever this playback did. */
+  userBlocked: boolean;
 };
 
 export type RecordFilter = {
@@ -109,6 +111,7 @@ function toRecord(row: Row): PlaybackRecord {
     qualities: ((row.qualities as unknown[] | null) ?? [])
       .map(Number)
       .sort((a, b) => a - b),
+    userBlocked: row.user_blocked === true,
   };
 }
 
@@ -130,7 +133,9 @@ function recordQuery(where: ReturnType<typeof sql>, limit: number, offset = 0) {
       coalesce(ps.clip_end_seconds, v.clip_end_seconds) as clip_end_seconds,
       ps.heartbeats, ps.last_heartbeat_at, ps.position_seconds,
       ps.buffered_seconds, ps.playing,
-      f.served, f.refused, f.qualities
+      f.served, f.refused, f.qualities,
+      exists (select 1 from viewer_blocks vb
+        where vb.username = ps.username and vb.lifted_at is null) as user_blocked
     from playback_sessions ps
     left join videos v on v.id = ps.video_id
     left join videos src on src.id = coalesce(ps.source_video_id, v.source_video_id)
@@ -206,6 +211,8 @@ export type PieceFetchRecord = {
   watermarkCode: string | null;
   bytes: number | null;
   tookMs: number | null;
+  /** Why it was refused (rate, parallel, ticket-expired, …); null if not. */
+  reason: string | null;
 };
 
 /** One page of a playback's piece requests in order, and how many in all. */
@@ -219,7 +226,7 @@ export async function listPieceFetches(
   const [rows, counted] = await Promise.all([
     videoDb.execute(sql`
       select created_at, quality, piece_index, status, cache_hit, mode,
-        watermark_code, bytes, took_ms
+        watermark_code, bytes, took_ms, reason
       from piece_fetches where session_id = ${sessionId}
       order by created_at, id limit ${perPage} offset ${offset}`),
     videoDb.execute(sql`
@@ -236,6 +243,7 @@ export async function listPieceFetches(
     watermarkCode: (row.watermark_code as string | null) ?? null,
     bytes: num(row.bytes),
     tookMs: num(row.took_ms),
+    reason: (row.reason as string | null) ?? null,
   }));
   return { fetches, total };
 }
@@ -245,7 +253,23 @@ export const END_REASON_TEXT: Record<string, string> = {
   replaced: "別の再生に置き換え",
   deleted: "動画が削除された",
   changed: "範囲が変更された",
+  blocked: "自動ブロック",
   ended: "終了",
+};
+
+/** Why a piece request was refused (piece_fetches.reason), for people. */
+export const FETCH_REASON_TEXT: Record<string, string> = {
+  rate: "回数制限",
+  parallel: "同時取得",
+  "busy-1080": "1080p 混雑",
+  "ticket-expired": "許可の期限切れ",
+  "ticket-forged": "不正な許可",
+  forbidden: "再生画面以外",
+  "bad-request": "不正な要求",
+  "not-found": "見つからない",
+  busy: "混雑",
+  unavailable: "失敗",
+  ...END_REASON_TEXT,
 };
 
 /** What a piece request's status means, for people. */

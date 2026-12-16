@@ -300,6 +300,14 @@ export const pieceFetches = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
+    // Step 6 (warnings and blocks) reads these; null on older rows. Why a
+    // request was refused (`rate`, `parallel`, `ticket-expired`, …); the
+    // piece's start on the viewer's timeline; and where the player last said
+    // it was and how long before this request that heartbeat came.
+    reason: varchar("reason", { length: 24 }),
+    pieceStartSeconds: doublePrecision("piece_start_seconds"),
+    reportedPositionSeconds: doublePrecision("reported_position_seconds"),
+    beatAgeSeconds: doublePrecision("beat_age_seconds"),
   },
   (table) => [
     index("piece_fetches_created_at_idx").on(table.createdAt),
@@ -311,5 +319,87 @@ export const pieceFetches = pgTable(
     // Code search also finds playbacks that served a cached copy, which
     // carries the code of the playback that made it.
     index("piece_fetches_watermark_code_idx").on(table.watermarkCode),
+  ],
+);
+
+/**
+ * A warning: something suspicious in the viewing log (docs/design.md,
+ * "Warnings and blocks"; rules in lib/alert-rules.ts). The worker finds
+ * them; one open alert per user and rule, updated while the pattern goes
+ * on. `severity` `block` means it blocked the user (viewer_blocks). Open
+ * until an uploader acknowledges it (lifting a block acknowledges its
+ * alert); closed ones are deleted 30 days after closing.
+ */
+export const alerts = pgTable(
+  "alerts",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    username: varchar("username", { length: 32 }).notNull(),
+    rule: varchar("rule", { length: 32 }).notNull(),
+    severity: varchar("severity", { length: 8 }).notNull(),
+    // One Japanese line, and the numbers and playbacks behind it.
+    summary: varchar("summary", { length: 300 }).notNull(),
+    evidence: jsonb("evidence")
+      .$type<{
+        counts: Record<string, number>;
+        sessionIds: string[];
+        codes: string[];
+      }>()
+      .notNull(),
+    // The video involved, if one (no foreign key: kept after deletion).
+    videoId: uuid("video_id"),
+    videoTitle: varchar("video_title", { length: 200 }),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
+    acknowledgedBy: varchar("acknowledged_by", { length: 32 }),
+    ackNote: varchar("ack_note", { length: 500 }),
+    // Discord (worker/notify.ts): a message is due, tries so far, last sent.
+    notifyPending: boolean("notify_pending").notNull().default(false),
+    notifyAttempts: integer("notify_attempts").notNull().default(0),
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("alerts_open_username_rule_idx")
+      .on(table.username, table.rule)
+      .where(sql`${table.acknowledgedAt} is null`),
+    index("alerts_last_seen_at_idx").on(table.lastSeenAt),
+    index("alerts_username_idx").on(table.username),
+    check("alerts_severity", sql`${table.severity} in ('warning', 'block')`),
+  ],
+);
+
+/**
+ * A user blocked from every video (step 6). Active until an uploader lifts
+ * it; at most one active block per user. Lifted ones are deleted 30 days
+ * after lifting.
+ */
+export const viewerBlocks = pgTable(
+  "viewer_blocks",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    username: varchar("username", { length: 32 }).notNull(),
+    // The alert that caused it.
+    alertId: bigint("alert_id", { mode: "number" }).references(
+      () => alerts.id,
+      { onDelete: "set null" },
+    ),
+    rule: varchar("rule", { length: 32 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    liftedAt: timestamp("lifted_at", { withTimezone: true }),
+    liftedBy: varchar("lifted_by", { length: 32 }),
+    liftNote: varchar("lift_note", { length: 500 }),
+  },
+  (table) => [
+    uniqueIndex("viewer_blocks_active_username_idx")
+      .on(table.username)
+      .where(sql`${table.liftedAt} is null`),
+    index("viewer_blocks_username_idx").on(table.username),
   ],
 );

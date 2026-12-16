@@ -15,6 +15,25 @@ export function playbackState(record: PlaybackRecord): string {
   return record.live ? "再生中" : "終了（通信なし）";
 }
 
+/** Marks a viewer blocked now, linking to their warnings (step 6). */
+export function BlockBadge({
+  username,
+  blocked,
+}: {
+  username: string;
+  blocked: boolean;
+}) {
+  if (!blocked) return null;
+  return (
+    <Link
+      href={`/admin/warnings?user=${encodeURIComponent(username)}`}
+      className="ml-1 rounded bg-red-600 px-1 font-sans text-xs whitespace-nowrap text-white"
+    >
+      ブロック中
+    </Link>
+  );
+}
+
 /** What was played: title, 削除済み, and a clip's source and range. */
 export function PlayedVideo({ record }: { record: PlaybackRecord }) {
   const title = record.title ?? "（題名不明）";
@@ -95,6 +114,10 @@ export function PlaybackTable({
                 >
                   {record.username}
                 </Link>
+                <BlockBadge
+                  username={record.username}
+                  blocked={record.userBlocked}
+                />
               </td>
               <td className="py-1 font-mono">{record.code}</td>
               {showVideo && (

@@ -49,6 +49,16 @@ can be POSTed directly.
   Nobody can remove themselves, and the last uploader can't be removed; the
   removal re-checks both under a row lock, so two uploaders removing each
   other at once leaves one.
+- `/admin/warnings` (警告; the nav shows how many are open, and the home and
+  videos pages say so too): warnings and automatic blocks, newest first,
+  open (未対応) / handled (対応済み) / all, filterable by viewer. Each shows
+  the viewer, the rule, when, a one-line summary, the numbers behind it, the
+  video, and the playbacks involved by watermark code, linking to
+  `/admin/playbacks/<id>`. ブロックを解除 lifts a block, 確認済みにする
+  closes a warning; both take an optional note and record who and when.
+  `/admin/warnings/<id>` shows one (the Discord message links there). See
+  "Warnings and blocks". A blocked viewer is marked ブロック中 wherever the
+  playback records list them.
 
 Usernames are checked against `appdata.users` before they are stored (there
 is no foreign key across the two databases). `created_by` records which
@@ -152,8 +162,10 @@ code it shares with the app (`lib/video-layout.ts`, `lib/video-crypto.ts`)
 use only Node built-ins and relative `.ts` imports, no `@/` alias or
 `server-only`. Env: `VIDEO_DATABASE_URL`, `VIDEO_STORAGE_DIR` (default
 `/app/files`), `VIDEO_MASTER_KEY`, and optionally `VIDEO_WORKER_THREADS`
-(default 2; set it to the container's CPU limit). It refuses to start without
-the first three or with a master key that isn't base64 of 32 bytes.
+(default 2; set it to the container's CPU limit), `VIDEO_CACHE_BYTES`,
+`DISCORD_WEBHOOK_URL` and `VIDEO_PUBLIC_ORIGIN` (see "Warnings and
+blocks"). It refuses to start without the first three or with a master key
+that isn't base64 of 32 bytes.
 
 ffmpeg sizes its thread pools from the host's cores, not the container's CPU
 limit, and each thread holds frames: unpinned, a 20 s 4K60 HEVC clip peaked
@@ -305,7 +317,9 @@ videos that are gone or no longer ready. Deleting a video removes its cache.
 **Logs.** `playback_sessions` (one row per playback: user, video, code,
 size, user agent, heartbeats, last position, why it ended) and
 `piece_fetches` (one row per piece request from a logged-in user: status,
-cache hit, mode, code, bytes, time taken). The playback and video are empty
+why it was refused, cache hit, mode, code, bytes, time taken, and since 0005
+the piece's place on the viewer's timeline, the position the player last
+reported and how old that report was). The playback and video are empty
 when the request named none of the user's playbacks, and size and piece
 when they were missing or out of range (those get 400). The worker deletes
 rows older than 30 days. Step 6 reads them for warnings and automatic
@@ -317,7 +331,8 @@ since 0004, `piece_fetches` has no foreign keys). Each playback keeps a
 snapshot taken when it starts: the video's id (`played_video_id`, no foreign
 key) and title, and for a clip its source's id and title and its range. Why
 a playback ended: `replaced` (the user started another), `deleted`,
-`changed` (clip range); one with none just stopped being heard from.
+`changed` (clip range), `blocked` (step 6); one with none just stopped being
+heard from.
 
 **Player** (`components/player/`). A native `<video controls>` fed by MSE.
 It keeps 30 s buffered ahead, one request at a time, drops what is more than
@@ -414,9 +429,110 @@ traceable. Everything else slows casual copying down or makes it visible.
   everything in order with no player activity, several sessions at once,
   chunks with no player heartbeat) blocks the user from every video at once.
   Only an uploader can lift a block. Each block raises a warning on the admin
-  page and in the server's existing Discord channel (warnings only).
+  page and in the server's existing Discord channel (warnings only). Details
+  in "Warnings and blocks".
 - Signed short-lived chunk URLs, `Sec-Fetch-*` checks, one playback per user,
   per-session rate limit, `Cache-Control: private, no-store`.
+
+## Warnings and blocks (step 6)
+
+The worker watches the viewing log and raises **warnings** (shown on
+`/admin/warnings` and sent to Discord) and, for strong or repeated
+patterns, **automatic blocks**: a blocked user can't watch any video until
+an uploader lifts it. A wrong block of a real viewer during the festival
+costs more than a late one, so every threshold is set against the worst the
+real player can do (2× speed, seeking, quality changes, a background tab,
+a laptop waking up), each rule warns well before it blocks, and anything a
+person might plausibly do only ever warns. The watermark stays the real
+protection; blocks stop naive downloading early.
+
+**Where it runs.** In the worker (`worker/alerts.ts`), every 20 s
+(`VIDEO_DETECT_MS`), over the last 30 minutes of `piece_fetches` and
+`playback_sessions`. Not inline in the routes: the patterns span minutes
+anyway, the app runs as two blue/green containers with their own memory
+(the per-playback limiter lives in each), and one loop over the database
+sees everything in one place, survives app deploys and keeps the routes
+fast. The routes only log (each refusal with its reason) and enforce.
+
+**Rules** (`lib/alert-rules.ts`, `worker/detect.ts`, unit-tested in
+`worker/detect.test.ts` with a simulation of the real player). Counts are
+per user; "pieces" are ~4 s each.
+
+| Rule (`rule`)                                                                                                                                                     | Warn                                                         | Block                                                                                 | Why it's safe for real viewers                                                                                                               |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Faster than playback, in order (`fast-run`): the longest run of consecutive pieces of one video, fetched in order (across restarts), covering M s of video in W s | M ≥ 240 and M ≥ 2.5 W + 60                                   | M ≥ 600, same speed, and ≥ 50% of the run's pieces fetched with no player behind them | The player keeps 30 s ahead and plays at most 2×: M ≤ 2 W + 30. The rate limit allows ~3×. A skimmer jumping past the buffer breaks the run. |
+| No heartbeat (`no-heartbeat`): pieces of one playback that has never sent a heartbeat                                                                             | ≥ 15 pieces, playback ≥ 45 s old                             | ≥ 30 pieces, ≥ 60 s old                                                               | The player beats every 15 s from its start; the count is taken against the heartbeats so far, so it never fires before the first one is due. |
+| Sparse heartbeats (`sparse-heartbeat`)                                                                                                                            | fetching for ≥ 5 min with fewer than one heartbeat per 2 min | never                                                                                 | A throttled background tab beats once a minute.                                                                                              |
+| Rate limit (`rate`): refused by the 45-a-minute limit                                                                                                             | ≥ 150 in 5 min                                               | ≥ 400 in 5 min                                                                        | The player waits ≥ 1 s after each refusal: 300 in 5 min at the very most, and only by seeking nonstop.                                       |
+| In parallel (`parallel`): more than 2 requests at once                                                                                                            | ≥ 3 in 10 min                                                | ≥ 20 in 10 min                                                                        | The player asks one at a time.                                                                                                               |
+| Forged ticket (`ticket-forged`): bad signature or shape                                                                                                           | ≥ 1 in 10 min                                                | ≥ 5 in 10 min                                                                         | The player only sends the tickets it was given.                                                                                              |
+| Expired tickets (`ticket-expired`)                                                                                                                                | ≥ 20 in 10 min                                               | never                                                                                 | One after sleep is normal; the player renews and goes on.                                                                                    |
+| Not from the page (`forbidden`): no `Sec-Fetch-Site: same-origin`                                                                                                 | ≥ 1 in 10 min                                                | ≥ 10 in 10 min                                                                        | Every supported browser sends it, and the start needs it too.                                                                                |
+| Probing (`probing`): 400s and 404s (no such piece or playback)                                                                                                    | ≥ 5 in 10 min                                                | ≥ 30 in 10 min                                                                        | The player never sends a 400 and stops at the first 404.                                                                                     |
+| Restarts (`starts`): playbacks started                                                                                                                            | ≥ 20 in 10 min                                               | ≥ 60 in 10 min                                                                        | One per page load; each start resets the rate limit, which a script restarting to dodge it would need.                                       |
+| Devices (`devices`): different User-Agents among playbacks started                                                                                                | ≥ 3 in 30 min                                                | ≥ 5 in 30 min                                                                         | Phone, laptop and a school PC is three; five is a shared account.                                                                            |
+| Several warnings (`combined`)                                                                                                                                     | —                                                            | 3 different rules warned within 30 min                                                | Each alone is weak; together they are not.                                                                                                   |
+
+"No player behind it" (`playerless`): no heartbeat for over 45 s; none yet
+on a playback over 45 s old (or one that still has none); or the piece is
+more than 120 s + 2 × (seconds since the heartbeat) ahead of the position
+the player last reported. A tool that fakes the heartbeat and its position
+well enough gets only the `fast-run` warning; the watermark covers that.
+
+**Recording.** One open alert per user and rule (`alerts`, partial unique
+index); while the pattern goes on it is updated (numbers, last seen), and a
+warning that grows into a block is raised to `block` on the same alert.
+A block inserts `viewer_blocks` (one active per user) and ends the user's
+open playbacks with `blocked`, in one transaction under the same per-user
+advisory lock `openPlayback` takes, so no playback can start in between.
+What an uploader has dealt with doesn't count again: after a lift or an
+acknowledgement, only the user's log after that moment is read, so lifting
+a block doesn't re-block at once on the same evidence.
+
+**Uploaders are never blocked automatically**: what would block them is
+recorded as a warning (marked so). They manage everything, a block must
+never lock the admins out, and another uploader can remove a compromised
+one. Blocks only ever affect watching: `/admin` stays reachable regardless.
+
+**Effect.** From the next request: `POST /api/play` answers 403 `blocked`
+(checked before any work and again inside `openPlayback`'s lock), and an
+open playback's piece and heartbeat requests answer 409 `blocked` (it was
+ended). The player shows 「不審な再生が検出されたため、現在すべての動画を
+再生できません。映像配信委員会に連絡してください。」, and the home and
+watch pages show the same notice instead of a player.
+
+**Lifting and acknowledging** (`app/admin/warnings/actions.ts`, uploaders
+only, under the same per-user lock): lifting sets `lifted_at/by/note` and
+acknowledges the user's open alerts with it; 確認済み sets
+`acknowledged_at/by/note` on a warning (a block is closed only by lifting
+it). Each also logs a JSON line (`block lifted` / `alert acknowledged`).
+
+**Discord** (`worker/notify.ts`). The worker posts to
+`DISCORD_WEBHOOK_URL` (the server's existing alert channel; notifications
+only, nothing is read back). Unset (PR previews, local runs): nothing is
+sent, one log line says so, and due alerts are marked done so they don't
+pile up. Each message: 自動ブロック or 警告, the rule, login ID, video title,
+the summary, the time in Asia/Tokyo and, with `VIDEO_PUBLIC_ORIGIN` set, a
+link to `/admin/warnings/<id>`. No IPs or secrets; `allowed_mentions` is
+empty, link previews are off, and titles are escaped so they can't ping or
+format anything.
+
+- A new alert, or a warning raised to a block, is sent at once; an alert
+  that keeps growing is re-sent ("続いています") at most every 10 min per
+  user and rule. A warning of the same user and rule waits out those
+  10 minutes; blocks never wait.
+- At most 10 messages per 10 minutes in all; the rest of a burst goes as
+  one summary (how many, how many users, how many blocks) with the list's
+  link.
+- Each post tries 3 times with a 5 s timeout (honouring Discord's
+  `retry_after`); an alert is given up after 5 failed rounds, logged. A
+  failure never affects blocking: the block is committed first.
+
+**Retention.** Active blocks and open alerts stay until an uploader handles
+them; handled ones (lifted blocks, acknowledged alerts) are deleted 30 days
+after handling, with the logs (`worker/housekeeping` round). An alert keeps
+the playback ids and codes it was raised on; the playbacks themselves go
+after 30 days like all logs, and the page then says so.
 
 ## Encoding (measured on the production VPS, 4 vCPU / 3.8 GiB)
 
