@@ -265,6 +265,7 @@ export const FETCH_REASON_TEXT: Record<string, string> = {
   "ticket-expired": "許可の期限切れ",
   "ticket-forged": "不正な許可",
   forbidden: "再生画面以外",
+  "cross-site": "他のサイトから",
   "bad-request": "不正な要求",
   "not-found": "見つからない",
   busy: "混雑",

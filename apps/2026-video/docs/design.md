@@ -448,30 +448,33 @@ protection; blocks stop naive downloading early.
 
 **Where it runs.** In the worker (`worker/alerts.ts`), every 20 s
 (`VIDEO_DETECT_MS`), over the last 30 minutes of `piece_fetches` and
-`playback_sessions`. Not inline in the routes: the patterns span minutes
+`playback_sessions`, read in one snapshot. Not inline in the routes: the patterns span minutes
 anyway, the app runs as two blue/green containers with their own memory
 (the per-playback limiter lives in each), and one loop over the database
 sees everything in one place, survives app deploys and keeps the routes
-fast. The routes only log (each refusal with its reason) and enforce.
+fast. The routes only log (each refusal with its reason; each request at
+the time it arrived, not when its piece was ready) and enforce. Discord
+messages go out on a separate timer, so a slow webhook never delays
+detection.
 
 **Rules** (`lib/alert-rules.ts`, `worker/detect.ts`, unit-tested in
 `worker/detect.test.ts` with a simulation of the real player). Counts are
 per user; "pieces" are ~4 s each.
 
-| Rule (`rule`)                                                                                                                                                     | Warn                                                         | Block                                                                                 | Why it's safe for real viewers                                                                                                               |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Faster than playback, in order (`fast-run`): the longest run of consecutive pieces of one video, fetched in order (across restarts), covering M s of video in W s | M ≥ 240 and M ≥ 2.5 W + 60                                   | M ≥ 600, same speed, and ≥ 50% of the run's pieces fetched with no player behind them | The player keeps 30 s ahead and plays at most 2×: M ≤ 2 W + 30. The rate limit allows ~3×. A skimmer jumping past the buffer breaks the run. |
-| No heartbeat (`no-heartbeat`): pieces of one playback that has never sent a heartbeat                                                                             | ≥ 15 pieces, playback ≥ 45 s old                             | ≥ 30 pieces, ≥ 60 s old                                                               | The player beats every 15 s from its start; the count is taken against the heartbeats so far, so it never fires before the first one is due. |
-| Sparse heartbeats (`sparse-heartbeat`)                                                                                                                            | fetching for ≥ 5 min with fewer than one heartbeat per 2 min | never                                                                                 | A throttled background tab beats once a minute.                                                                                              |
-| Rate limit (`rate`): refused by the 45-a-minute limit                                                                                                             | ≥ 150 in 5 min                                               | ≥ 400 in 5 min                                                                        | The player waits ≥ 1 s after each refusal: 300 in 5 min at the very most, and only by seeking nonstop.                                       |
-| In parallel (`parallel`): more than 2 requests at once                                                                                                            | ≥ 3 in 10 min                                                | ≥ 20 in 10 min                                                                        | The player asks one at a time.                                                                                                               |
-| Forged ticket (`ticket-forged`): bad signature or shape                                                                                                           | ≥ 1 in 10 min                                                | ≥ 5 in 10 min                                                                         | The player only sends the tickets it was given.                                                                                              |
-| Expired tickets (`ticket-expired`)                                                                                                                                | ≥ 20 in 10 min                                               | never                                                                                 | One after sleep is normal; the player renews and goes on.                                                                                    |
-| Not from the page (`forbidden`): no `Sec-Fetch-Site: same-origin`                                                                                                 | ≥ 1 in 10 min                                                | ≥ 10 in 10 min                                                                        | Every supported browser sends it, and the start needs it too.                                                                                |
-| Probing (`probing`): 400s and 404s (no such piece or playback)                                                                                                    | ≥ 5 in 10 min                                                | ≥ 30 in 10 min                                                                        | The player never sends a 400 and stops at the first 404.                                                                                     |
-| Restarts (`starts`): playbacks started                                                                                                                            | ≥ 20 in 10 min                                               | ≥ 60 in 10 min                                                                        | One per page load; each start resets the rate limit, which a script restarting to dodge it would need.                                       |
-| Devices (`devices`): different User-Agents among playbacks started                                                                                                | ≥ 3 in 30 min                                                | ≥ 5 in 30 min                                                                         | Phone, laptop and a school PC is three; five is a shared account.                                                                            |
-| Several warnings (`combined`)                                                                                                                                     | —                                                            | 3 different rules warned within 30 min                                                | Each alone is weak; together they are not.                                                                                                   |
+| Rule (`rule`)                                                                                                                                                     | Warn                                                         | Block                                                                                 | Why it's safe for real viewers                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Faster than playback, in order (`fast-run`): the longest run of consecutive pieces of one video, fetched in order (across restarts), covering M s of video in W s | M ≥ 240 and M ≥ 2.5 W + 60                                   | M ≥ 600, same speed, and ≥ 50% of the run's pieces fetched with no player behind them | The player keeps 30 s ahead and plays at most 2×: M ≤ 2 W + 30. The rate limit allows ~3×. A skimmer jumping past the buffer breaks the run.                                                                                                                                                                              |
+| No heartbeat (`no-heartbeat`): pieces of one playback that has never sent a heartbeat                                                                             | ≥ 15 pieces, playback ≥ 45 s old                             | ≥ 30 pieces, ≥ 60 s old                                                               | The player beats every 15 s from its start; the count is taken against the heartbeats so far, so it never fires before the first one is due.                                                                                                                                                                              |
+| Sparse heartbeats (`sparse-heartbeat`): heartbeats sent while the playback was fetching (the playback's counter, logged with each request)                        | fetching for ≥ 5 min with fewer than one heartbeat per 2 min | never                                                                                 | A throttled background tab beats once a minute.                                                                                                                                                                                                                                                                           |
+| Rate limit (`rate`): refused by the 45-a-minute limit                                                                                                             | ≥ 150 in 5 min                                               | ≥ 400 in 5 min                                                                        | The player waits ≥ 1 s after each refusal: 300 in 5 min at the very most, and only by seeking nonstop.                                                                                                                                                                                                                    |
+| In parallel (`parallel`): more than 2 requests at once                                                                                                            | ≥ 3 in 10 min                                                | ≥ 20 in 10 min                                                                        | The player asks one at a time.                                                                                                                                                                                                                                                                                            |
+| Forged ticket (`ticket-forged`): bad signature or shape                                                                                                           | ≥ 1 in 10 min                                                | ≥ 5 in 10 min                                                                         | The player only sends the tickets it was given.                                                                                                                                                                                                                                                                           |
+| Expired tickets (`ticket-expired`)                                                                                                                                | ≥ 20 in 10 min                                               | never                                                                                 | One after sleep is normal; the player renews and goes on.                                                                                                                                                                                                                                                                 |
+| Not a browser (`forbidden`): no `Sec-Fetch-Site` header at all                                                                                                    | ≥ 1 in 10 min                                                | never                                                                                 | The player can't even start without the header. Warning only, and not counted by `combined`: an old browser sent here by another site would look the same. Requests another site sends a browser here with (`Sec-Fetch-Site: cross-site`, carrying the viewer's cookie) are logged as `cross-site` and count for nothing. |
+| Probing (`probing`): 400s and 404s (no such piece or playback)                                                                                                    | ≥ 5 in 10 min                                                | ≥ 30 in 10 min                                                                        | The player never sends a 400 and stops at the first 404.                                                                                                                                                                                                                                                                  |
+| Restarts (`starts`): playbacks started                                                                                                                            | ≥ 20 in 10 min                                               | ≥ 60 in 10 min                                                                        | One per page load; each start resets the rate limit, which a script restarting to dodge it would need.                                                                                                                                                                                                                    |
+| Devices (`devices`): different User-Agents among playbacks started                                                                                                | ≥ 3 in 30 min                                                | ≥ 5 in 30 min                                                                         | Phone, laptop and a school PC is three; five is a shared account.                                                                                                                                                                                                                                                         |
+| Several warnings (`combined`)                                                                                                                                     | —                                                            | 3 different rules warned within 30 min (`forbidden` not counted)                      | Each alone is weak; together they are not.                                                                                                                                                                                                                                                                                |
 
 "No player behind it" (`playerless`): no heartbeat for over 45 s; none yet
 on a playback over 45 s old (or one that still has none); or the piece is
@@ -487,10 +490,16 @@ open playbacks with `blocked`, in one transaction under the same per-user
 advisory lock `openPlayback` takes, so no playback can start in between.
 What an uploader has dealt with doesn't count again: after a lift or an
 acknowledgement, only the user's log after that moment is read, so lifting
-a block doesn't re-block at once on the same evidence.
+a block doesn't re-block at once on the same evidence. The user's latest
+lift/acknowledgement time is read with the evidence and again under the
+lock before recording; if it changed in between, the finding is dropped
+(the next round reads the evidence afresh).
 
 **Uploaders are never blocked automatically**: what would block them is
-recorded as a warning (marked so). They manage everything, a block must
+recorded as a warning (marked so). Whether someone is an uploader is read
+under the per-user lock, which granting uploader rights (the admin page and
+`scripts/add-uploader.mjs`) takes too, so a grant and a block decision
+can't cross. They manage everything, a block must
 never lock the admins out, and another uploader can remove a compromised
 one. Blocks only ever affect watching: `/admin` stays reachable regardless.
 
@@ -517,16 +526,21 @@ link to `/admin/warnings/<id>`. No IPs or secrets; `allowed_mentions` is
 empty, link previews are off, and titles are escaped so they can't ping or
 format anything.
 
-- A new alert, or a warning raised to a block, is sent at once; an alert
-  that keeps growing is re-sent ("続いています") at most every 10 min per
-  user and rule. A warning of the same user and rule waits out those
-  10 minutes; blocks never wait.
-- At most 10 messages per 10 minutes in all; the rest of a burst goes as
-  one summary (how many, how many users, how many blocks) with the list's
-  link.
-- Each post tries 3 times with a 5 s timeout (honouring Discord's
-  `retry_after`); an alert is given up after 5 failed rounds, logged. A
-  failure never affects blocking: the block is committed first.
+- A block, new or raised from a warning, is sent at once. A new warning
+  waits a minute first, so one that turns into a block straight away (a
+  script) is one message. An alert whose main number has grown since the
+  last message (`alerts.notified_counts`) is re-sent ("続いています"), at
+  most every 10 min per user and rule; warnings of the same user and rule
+  wait out those 10 minutes.
+- At most 10 posts per 10 minutes in all, counted per post
+  (`alert_notifications`, kept a day). With more due than slots left, the
+  last slot goes to one summary of the rest (how many, how many users, how
+  many blocks, with the list's link); with none left, everything waits.
+- Each post asks Discord to confirm it stored the message (`wait=true`),
+  tries 3 times with a 5 s timeout (honouring Discord's `retry_after`); an
+  alert is given up after 5 failed rounds, logged. A failure never affects
+  blocking: the block is committed first, and sending runs on its own
+  timer.
 
 **Retention.** Active blocks and open alerts stay until an uploader handles
 them; handled ones (lifted blocks, acknowledged alerts) are deleted 30 days

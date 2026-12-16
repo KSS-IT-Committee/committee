@@ -308,6 +308,9 @@ export const pieceFetches = pgTable(
     pieceStartSeconds: doublePrecision("piece_start_seconds"),
     reportedPositionSeconds: doublePrecision("reported_position_seconds"),
     beatAgeSeconds: doublePrecision("beat_age_seconds"),
+    // The playback's heartbeat count at this request: the difference over a
+    // stretch of requests is how often the player beat meanwhile.
+    beatCount: integer("beat_count"),
   },
   (table) => [
     index("piece_fetches_created_at_idx").on(table.createdAt),
@@ -362,6 +365,8 @@ export const alerts = pgTable(
     notifyPending: boolean("notify_pending").notNull().default(false),
     notifyAttempts: integer("notify_attempts").notNull().default(0),
     notifiedAt: timestamp("notified_at", { withTimezone: true }),
+    // The evidence numbers last sent, so a reminder goes only when they grew.
+    notifiedCounts: jsonb("notified_counts").$type<Record<string, number>>(),
   },
   (table) => [
     uniqueIndex("alerts_open_username_rule_idx")
@@ -371,6 +376,22 @@ export const alerts = pgTable(
     index("alerts_username_idx").on(table.username),
     check("alerts_severity", sql`${table.severity} in ('warning', 'block')`),
   ],
+);
+
+/**
+ * Each message the worker posted to Discord (worker/notify.ts): the global
+ * limit counts these, one per post, however many alerts a summary covered.
+ * Kept a day.
+ */
+export const alertNotifications = pgTable(
+  "alert_notifications",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).defaultNow().notNull(),
+    // How many alerts it covered (1, or a summary's count).
+    alerts: integer("alerts").notNull(),
+  },
+  (table) => [index("alert_notifications_sent_at_idx").on(table.sentAt)],
 );
 
 /**

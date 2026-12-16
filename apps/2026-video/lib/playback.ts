@@ -473,10 +473,7 @@ export async function recordHeartbeat(
   return row ? null : endedOrGone(id);
 }
 
-export type FetchLog = Omit<
-  typeof pieceFetches.$inferInsert,
-  "id" | "createdAt"
->;
+export type FetchLog = Omit<typeof pieceFetches.$inferInsert, "id">;
 
 /** Add a line to the viewing log; a failure here never fails the request. */
 export async function logPieceFetch(entry: FetchLog): Promise<void> {

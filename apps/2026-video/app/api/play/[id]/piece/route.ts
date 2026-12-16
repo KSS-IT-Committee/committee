@@ -52,6 +52,9 @@ function wholeNumber(value: string | null, max: number): number | null {
 }
 
 export async function GET(request: Request, { params }: Context) {
+  // Logged as the request's time, not when its line is written after the
+  // piece was made: the detectors read the order requests came in.
+  const requestedAt = new Date();
   const setup = playbackSetup();
   if (!setup.enabled) return refuse(503, "disabled");
   // Nobody to log a refusal against without a login.
@@ -82,6 +85,8 @@ export async function GET(request: Request, { params }: Context) {
       pieceStartSeconds: pieceStart,
       reportedPositionSeconds: playback?.positionSeconds ?? null,
       beatAgeSeconds: beatAge,
+      beatCount: playback?.heartbeats ?? null,
+      createdAt: requestedAt,
       ...extra,
     });
   /** Refuse with `reason`; `logged` is what the log keeps, if more exact. */
@@ -94,7 +99,13 @@ export async function GET(request: Request, { params }: Context) {
     return refuse(status, reason);
   };
 
-  if (!fromOwnPage(request)) return refuseLogged(403, "forbidden");
+  if (!fromOwnPage(request)) {
+    // A browser always says where a request came from: `cross-site` is
+    // another site sending the viewer here (it carries their cookie), so it
+    // is logged but counts against nobody. No header at all is not a browser.
+    const site = request.headers.get("sec-fetch-site");
+    return refuseLogged(403, "forbidden", site ? "cross-site" : "forbidden");
+  }
   if (quality === null || quality === 0 || index === null) {
     return refuseLogged(400, "bad-request");
   }

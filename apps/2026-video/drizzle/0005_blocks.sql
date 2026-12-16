@@ -1,3 +1,9 @@
+CREATE TABLE "alert_notifications" (
+	"id" bigserial PRIMARY KEY NOT NULL,
+	"sent_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"alerts" integer NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "alerts" (
 	"id" bigserial PRIMARY KEY NOT NULL,
 	"username" varchar(32) NOT NULL,
@@ -15,6 +21,7 @@ CREATE TABLE "alerts" (
 	"notify_pending" boolean DEFAULT false NOT NULL,
 	"notify_attempts" integer DEFAULT 0 NOT NULL,
 	"notified_at" timestamp with time zone,
+	"notified_counts" jsonb,
 	CONSTRAINT "alerts_severity" CHECK ("alerts"."severity" in ('warning', 'block'))
 );
 --> statement-breakpoint
@@ -33,7 +40,9 @@ ALTER TABLE "piece_fetches" ADD COLUMN "reason" varchar(24);--> statement-breakp
 ALTER TABLE "piece_fetches" ADD COLUMN "piece_start_seconds" double precision;--> statement-breakpoint
 ALTER TABLE "piece_fetches" ADD COLUMN "reported_position_seconds" double precision;--> statement-breakpoint
 ALTER TABLE "piece_fetches" ADD COLUMN "beat_age_seconds" double precision;--> statement-breakpoint
+ALTER TABLE "piece_fetches" ADD COLUMN "beat_count" integer;--> statement-breakpoint
 ALTER TABLE "viewer_blocks" ADD CONSTRAINT "viewer_blocks_alert_id_alerts_id_fk" FOREIGN KEY ("alert_id") REFERENCES "public"."alerts"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "alert_notifications_sent_at_idx" ON "alert_notifications" USING btree ("sent_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "alerts_open_username_rule_idx" ON "alerts" USING btree ("username","rule") WHERE "alerts"."acknowledged_at" is null;--> statement-breakpoint
 CREATE INDEX "alerts_last_seen_at_idx" ON "alerts" USING btree ("last_seen_at");--> statement-breakpoint
 CREATE INDEX "alerts_username_idx" ON "alerts" USING btree ("username");--> statement-breakpoint

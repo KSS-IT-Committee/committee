@@ -73,10 +73,19 @@ const CACHE_BUDGET =
     ? Number(process.env.VIDEO_CACHE_BYTES)
     : DEFAULT_CACHE_BYTES;
 /** Warnings and blocks: how often the viewing log is checked (alerts.ts). */
-const DETECT_MS =
-  Number(process.env.VIDEO_DETECT_MS) >= 1000
-    ? Number(process.env.VIDEO_DETECT_MS)
-    : 20_000;
+const DETECT_MS = timerMs(process.env.VIDEO_DETECT_MS, 20_000);
+/** How often due Discord messages are sent (alerts.ts, notify.ts). */
+const NOTIFY_MS = 10_000;
+
+/**
+ * A timer interval from the env: a whole number of ms from 1 s up to the
+ * largest delay Node's timers take (larger ones fire after 1 ms), else
+ * `fallback`.
+ */
+function timerMs(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1_000 && n <= 2_147_483_647 ? n : fallback;
+}
 /** Discord (notify.ts); unset in PR previews and local runs: not sent. */
 const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK_URL?.trim() || null;
 /** The app's public origin, for links in Discord messages (optional). */
@@ -504,7 +513,6 @@ async function housekeeping(): Promise<void> {
  * the next one tries again.
  */
 let detecting = false;
-let warnedNoWebhook = false;
 async function detection(): Promise<void> {
   if (detecting || stopping) return;
   detecting = true;
@@ -517,6 +525,23 @@ async function detection(): Promise<void> {
         blocked: found.blocked,
       });
     }
+  } catch (error) {
+    log("detection failed", { error: (error as Error).message });
+  } finally {
+    detecting = false;
+  }
+}
+
+/**
+ * Discord, on its own timer too, one round at a time: a slow or failing
+ * webhook delays only the messages, never detection or blocking.
+ */
+let notifying = false;
+let warnedNoWebhook = false;
+async function notification(): Promise<void> {
+  if (notifying || stopping) return;
+  notifying = true;
+  try {
     const sent = await sendNotifications(sql, DISCORD_WEBHOOK, PUBLIC_ORIGIN);
     if (sent.skipped && !warnedNoWebhook) {
       warnedNoWebhook = true;
@@ -526,9 +551,9 @@ async function detection(): Promise<void> {
     }
     if (sent.sent || sent.failed || sent.summarized) log("discord", sent);
   } catch (error) {
-    log("detection failed", { error: (error as Error).message });
+    log("notification failed", { error: (error as Error).message });
   } finally {
-    detecting = false;
+    notifying = false;
   }
 }
 
@@ -542,6 +567,7 @@ async function main(): Promise<void> {
   const tidyTimer = setInterval(() => void housekeeping(), HOUSEKEEPING_MS);
   void detection();
   const detectTimer = setInterval(() => void detection(), DETECT_MS);
+  const notifyTimer = setInterval(() => void notification(), NOTIFY_MS);
   while (!stopping) {
     let job: { id: string; attempts: number } | null = null;
     try {
@@ -554,6 +580,7 @@ async function main(): Promise<void> {
   }
   clearInterval(tidyTimer);
   clearInterval(detectTimer);
+  clearInterval(notifyTimer);
   await sql.end({ timeout: 5 });
   log("stopped");
 }

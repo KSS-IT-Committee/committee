@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   discordMessage,
   escapeDiscord,
   GLOBAL_MAX,
+  grewSince,
   type PendingAlert,
   planNotifications,
+  post,
   summaryMessage,
 } from "./notify.ts";
 
@@ -161,22 +163,97 @@ describe("planNotifications", () => {
     expect(ids(plan.wait)).toEqual([2]);
   });
 
-  it("folds what is over 10 in 10 minutes into one summary, blocks first", () => {
-    const pending = Array.from({ length: 14 }, (_, i) =>
+  const many = (n: number) =>
+    Array.from({ length: n }, (_, i) =>
       alert({
         id: i + 1,
         username: `u${i}`,
-        severity: i < 12 ? "warning" : "block",
+        severity: i < n - 2 ? "warning" : "block",
         lastSeen: NOW - (20 - i) * 1000,
       }),
     );
-    const plan = planNotifications(pending, [NOW - 60_000], new Map(), NOW);
+  const messages = (plan: ReturnType<typeof planNotifications>) =>
+    plan.send.length + (plan.summarize.length > 0 ? 1 : 0);
+
+  it("posts at most 10 messages in 10 minutes, a summary counting as one", () => {
+    // 11 due, nothing posted lately: 9 alone, then one summary of 2.
+    const plan = planNotifications(many(11), [], new Map(), NOW);
+    expect(messages(plan)).toBe(GLOBAL_MAX);
     expect(plan.send).toHaveLength(GLOBAL_MAX - 1);
-    expect(ids(plan.send).slice(0, 2)).toEqual([13, 14]);
-    expect(plan.summarize).toHaveLength(14 - (GLOBAL_MAX - 1));
-    // Messages older than the window don't count.
+    expect(ids(plan.send).slice(0, 2)).toEqual([10, 11]); // blocks first
+    expect(plan.summarize).toHaveLength(2);
+    // Exactly as many as there are slots: no summary needed.
+    expect(planNotifications(many(10), [], new Map(), NOW)).toMatchObject({
+      summarize: [],
+    });
+    // One posted lately: 8 alone and a summary.
+    const later = planNotifications(many(14), [NOW - 60_000], new Map(), NOW);
+    expect(messages(later)).toBe(GLOBAL_MAX - 1);
+    expect(later.summarize).toHaveLength(6);
+  });
+
+  it("holds everything, blocks too, once the 10 slots are used", () => {
+    const full = Array.from({ length: GLOBAL_MAX }, (_, i) => NOW - i * 1000);
+    const plan = planNotifications(many(3), full, new Map(), NOW);
+    expect(plan.send).toEqual([]);
+    expect(plan.summarize).toEqual([]);
+    expect(ids(plan.wait)).toEqual([2, 3, 1]);
+    // Posts older than the window don't count.
+    const old = full.map((t) => t - 11 * 60_000);
+    expect(planNotifications(many(3), old, new Map(), NOW).send).toHaveLength(
+      3,
+    );
+  });
+});
+
+describe("grewSince", () => {
+  it("is true only when the main count went up since it was sent", () => {
+    expect(grewSince({ pieces: 20 }, { pieces: 21 })).toBe(true);
+    expect(grewSince({ pieces: 21 }, { pieces: 21 })).toBe(false);
+    expect(grewSince({ pieces: 21 }, { pieces: 19 })).toBe(false);
+    // Never sent: the first message is due anyway.
+    expect(grewSince(null, { pieces: 21 })).toBe(false);
+    // fast-run's main count is the video length, not the time it took.
     expect(
-      planNotifications(pending, [NOW - 11 * 60_000], new Map(), NOW).send,
-    ).toHaveLength(GLOBAL_MAX);
+      grewSince(
+        { mediaSeconds: 400, wallSeconds: 100 },
+        { mediaSeconds: 400, wallSeconds: 160 },
+      ),
+    ).toBe(false);
+    expect(
+      grewSince({ mediaSeconds: 400 }, { mediaSeconds: 404, wallSeconds: 1 }),
+    ).toBe(true);
+  });
+});
+
+describe("post", () => {
+  it("asks Discord to confirm it saved the message, keeping other parameters", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        return new Response('{"id":"1"}', { status: 200 });
+      }),
+    );
+    const ok = await post(
+      "https://discord.example/api/webhooks/1/x?thread_id=9",
+      discordMessage(alert(), null),
+    );
+    expect(ok).toBe(true);
+    const url = new URL(calls[0]);
+    expect(url.searchParams.get("wait")).toBe("true");
+    expect(url.searchParams.get("thread_id")).toBe("9");
+    vi.unstubAllGlobals();
+  });
+
+  it("gives up at once on a 4xx other than 429", async () => {
+    const fetch = vi.fn(async () => new Response("no", { status: 404 }));
+    vi.stubGlobal("fetch", fetch);
+    expect(
+      await post("https://d.example/w", discordMessage(alert(), null)),
+    ).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
   });
 });

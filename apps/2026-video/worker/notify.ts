@@ -49,8 +49,11 @@ export type NotificationPlan = {
 };
 
 /**
- * What to send now. `recent` is when messages went out (any alert) within
- * the global window; `lastByRule` when each "user\nrule" was last sent.
+ * What to send now. `recent` is when messages were posted (one per post,
+ * a summary included) within the global window; `lastByRule` when each
+ * "user\nrule" was last told. A summary takes one of the window's slots:
+ * with more due than slots left, the last slot goes to a summary of the
+ * rest; with none left, everything waits.
  */
 export function planNotifications(
   pending: PendingAlert[],
@@ -59,7 +62,7 @@ export function planNotifications(
   now: number,
 ): NotificationPlan {
   const plan: NotificationPlan = { send: [], summarize: [], wait: [] };
-  let budget =
+  const budget =
     GLOBAL_MAX - recent.filter((t) => now - t < GLOBAL_WINDOW_MS).length;
   // Blocks first, then oldest first.
   const ordered = [...pending].sort(
@@ -69,6 +72,7 @@ export function planNotifications(
       a.id - b.id,
   );
   const sentKeys = new Set<string>();
+  const due: PendingAlert[] = [];
   for (const alert of ordered) {
     const key = `${alert.username}\n${alert.rule}`;
     const last = lastByRule.get(key);
@@ -80,17 +84,43 @@ export function planNotifications(
       plan.wait.push(alert);
       continue;
     }
-    if (budget > 0) {
-      plan.send.push(alert);
-      sentKeys.add(key);
-      budget -= 1;
-    } else {
-      plan.summarize.push(alert);
-    }
+    due.push(alert);
+    sentKeys.add(key);
   }
-  // One summary message uses one slot of the next window too; with nothing
-  // left, it still goes (it is the only message this round).
+  if (budget <= 0) {
+    plan.wait.push(...due);
+  } else if (due.length <= budget) {
+    plan.send.push(...due);
+  } else {
+    plan.send.push(...due.slice(0, budget - 1));
+    plan.summarize.push(...due.slice(budget - 1));
+  }
   return plan;
+}
+
+/** The count that says how big an alert is, by rule (worker/detect.ts). */
+const PRIMARY = [
+  "mediaSeconds",
+  "pieces",
+  "refused",
+  "starts",
+  "devices",
+  "rules",
+];
+
+/**
+ * Whether an alert's numbers grew since they were last sent: its main
+ * count is higher than then. False when nothing was sent yet (the first
+ * message is due anyway) or the numbers only went down.
+ */
+export function grewSince(
+  told: Record<string, number> | null,
+  now: Record<string, number>,
+): boolean {
+  if (!told) return false;
+  const key = PRIMARY.find((k) => typeof now[k] === "number");
+  if (!key) return false;
+  return now[key] > (typeof told[key] === "number" ? told[key] : -Infinity);
 }
 
 const JST = new Intl.DateTimeFormat("ja-JP", {
@@ -170,8 +200,10 @@ export function summaryMessage(
 }
 
 /**
- * POST one message; true when Discord took it. Retries a little (and
- * honours Discord's retry_after on 429), with a short timeout each.
+ * POST one message; true when Discord saved it. `wait=true` makes Discord
+ * answer only once the message is stored (by default it may answer before,
+ * and drop it silently). Retries a little (honouring Discord's retry_after
+ * on 429), with a short timeout each.
  */
 export async function post(
   url: string,
@@ -179,15 +211,26 @@ export async function post(
   options: { tries?: number; timeoutMs?: number } = {},
 ): Promise<boolean> {
   const tries = options.tries ?? 3;
+  let target: string;
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.set("wait", "true");
+    target = parsed.toString();
+  } catch {
+    return false;
+  }
   for (let attempt = 1; attempt <= tries; attempt++) {
     try {
-      const response = await fetch(url, {
+      const response = await fetch(target, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(message),
         signal: AbortSignal.timeout(options.timeoutMs ?? 5_000),
       });
-      if (response.ok) return true;
+      if (response.ok) {
+        await response.body?.cancel();
+        return true;
+      }
       let waitMs = 1_000 * attempt;
       if (response.status === 429) {
         const body = (await response.json().catch(() => ({}))) as {
@@ -196,8 +239,10 @@ export async function post(
         if (typeof body.retry_after === "number") {
           waitMs = Math.min(10_000, Math.ceil(body.retry_after * 1000));
         }
-      } else if (response.status >= 400 && response.status < 500) {
-        return false; // a bad URL or message won't get better
+      } else {
+        await response.body?.cancel();
+        // A bad URL or message won't get better.
+        if (response.status >= 400 && response.status < 500) return false;
       }
       if (attempt < tries) await new Promise((r) => setTimeout(r, waitMs));
     } catch {

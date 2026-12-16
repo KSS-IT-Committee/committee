@@ -93,6 +93,7 @@ function simulatePlayer(options: {
         pieceStart: k * 4,
         position: reported,
         beatAge: lastBeat === null ? null : t - lastBeat,
+        beats,
       });
       break;
     }
@@ -123,6 +124,7 @@ function simulateDownloader(options: {
     pieceStart: k * 4,
     position: options.beats?.position ?? null,
     beatAge: options.beats?.ageSeconds ?? null,
+    beats: null,
   }));
 }
 
@@ -298,29 +300,48 @@ describe("heartbeats", () => {
     ).toEqual([]);
   });
 
-  it("warns (never blocks) on far too few heartbeats", () => {
-    const served = simulateDownloader({ pieces: 100, everyMs: 4000 });
-    const findings = detect(
-      input({
-        now: T0 + 400_000,
-        served,
-        started: [session({ heartbeats: 2 })],
-      }),
+  // 100 pieces over 396 s, the counter going from `from` to `to`.
+  const sparse = (from: number, to: number, lifetime: number) =>
+    only(
+      detect(
+        input({
+          now: T0 + 400_000,
+          served: simulateDownloader({ pieces: 100, everyMs: 4000 }).map(
+            (f, i) => ({
+              ...f,
+              beats: from + Math.floor(((to - from) * i) / 99),
+            }),
+          ),
+          started: [session({ heartbeats: lifetime })],
+        }),
+      ),
+      "sparse-heartbeat",
     );
-    expect(only(findings, "sparse-heartbeat")[0]?.severity).toBe("warning");
+
+  it("warns (never blocks) on far too few heartbeats while fetching", () => {
+    expect(sparse(0, 2, 2)[0]?.severity).toBe("warning");
+    // Ten before the fetching began don't hide one during it.
+    expect(sparse(10, 11, 11)[0]?.severity).toBe("warning");
     // One a minute (a throttled background tab) is fine.
-    expect(
+    expect(sparse(0, 6, 6)).toEqual([]);
+    expect(sparse(10, 16, 16)).toEqual([]);
+  });
+
+  it("falls back to the playback's count on rows without one", () => {
+    const served = simulateDownloader({ pieces: 100, everyMs: 4000 });
+    const at = (heartbeats: number) =>
       only(
         detect(
           input({
             now: T0 + 400_000,
             served,
-            started: [session({ heartbeats: 6 })],
+            started: [session({ heartbeats })],
           }),
         ),
         "sparse-heartbeat",
-      ),
-    ).toEqual([]);
+      );
+    expect(at(2)[0]?.severity).toBe("warning");
+    expect(at(6)).toEqual([]);
   });
 });
 
@@ -335,7 +356,7 @@ function refusals(
     in5Min: window === "in5Min" ? n : 0,
     in10Min: n,
     in30Min: n,
-    sessionIds: ["s1"],
+    sessionIds: { in5Min: ["s1"], in10Min: ["s1"] },
   };
 }
 
@@ -364,13 +385,6 @@ describe("refusals", () => {
       "in10Min",
     ],
     [
-      "forbidden",
-      "forbidden",
-      t.forbidden.warnIn10Min,
-      t.forbidden.blockIn10Min,
-      "in10Min",
-    ],
-    [
       "probing",
       "not-found",
       t.probing.warnIn10Min,
@@ -392,6 +406,34 @@ describe("refusals", () => {
       ]);
     },
   );
+
+  it("only ever warns on requests with no Sec-Fetch-Site", () => {
+    expect(rules([refusals("forbidden", 0)])).toEqual([]);
+    expect(rules([refusals("forbidden", 1)])).toEqual([
+      ["forbidden", "warning"],
+    ]);
+    expect(rules([refusals("forbidden", 5000)])).toEqual([
+      ["forbidden", "warning"],
+    ]);
+  });
+
+  it("ignores what another site sends a viewer's browser to", () => {
+    expect(rules([refusals("cross-site", 5000)])).toEqual([]);
+  });
+
+  it("links the playbacks of the rule's own window", () => {
+    const count: RefusalCount = {
+      ...refusals("not-found", 30),
+      sessionIds: { in5Min: [], in10Min: ["s2"] },
+    };
+    const findings = detect(
+      input({
+        refusals: [count],
+        sessions: [session(), session({ id: "s2", code: "NEW222" })],
+      }),
+    );
+    expect(findings[0].evidence.codes).toEqual(["NEW222"]);
+  });
 
   it("only ever warns on expired tickets", () => {
     expect(rules([refusals("ticket-expired", 19)])).toEqual([]);
@@ -466,12 +508,26 @@ describe("starts and devices", () => {
 });
 
 describe("combined", () => {
-  it("blocks on three different warnings within 30 minutes", () => {
+  it("does not count requests with no Sec-Fetch-Site", () => {
     const now = T0 + 30 * 60_000;
     const findings = detect(
       input({
         now,
         refusals: [refusals("forbidden", 1), refusals("ticket-expired", 20)],
+        openWarnings: [
+          { username: "alice", rule: "devices", lastSeen: now - 60_000 },
+        ],
+      }),
+    );
+    expect(only(findings, "combined")).toEqual([]);
+  });
+
+  it("blocks on three different warnings within 30 minutes", () => {
+    const now = T0 + 30 * 60_000;
+    const findings = detect(
+      input({
+        now,
+        refusals: [refusals("parallel", 3), refusals("ticket-expired", 20)],
         openWarnings: [
           {
             username: "alice",
@@ -490,7 +546,7 @@ describe("combined", () => {
     const now = T0 + 30 * 60_000;
     const base = {
       now,
-      refusals: [refusals("forbidden", 1), refusals("ticket-expired", 20)],
+      refusals: [refusals("parallel", 3), refusals("ticket-expired", 20)],
     };
     expect(only(detect(input(base)), "combined")).toEqual([]);
     expect(
@@ -516,7 +572,7 @@ describe("combined", () => {
     const findings = detect(
       input({
         refusals: [
-          refusals("forbidden", 50),
+          refusals("ticket-forged", 5),
           refusals("ticket-expired", 20),
           refusals("not-found", 5),
         ],
@@ -527,24 +583,44 @@ describe("combined", () => {
 });
 
 describe("findings", () => {
-  it("are one per user and rule, the worst kept", () => {
-    const a = simulateDownloader({ pieces: 160, everyMs: 1334 });
-    const b = simulateDownloader({ pieces: 70, everyMs: 1334 }).map((f) => ({
-      ...f,
-      videoId: "22222222-2222-4222-8222-222222222222",
-    }));
-    const fast = only(
-      detect(
-        input({
-          now: T0 + 4 * 60_000,
-          served: [...b, ...a],
-          started: [session()],
-        }),
-      ),
+  const OTHER = "22222222-2222-4222-8222-222222222222";
+  const fastOn = (served: ServedFetch[]) =>
+    only(
+      detect(input({ now: T0 + 4 * 60_000, served, started: [session()] })),
       "fast-run",
     );
-    expect(fast).toHaveLength(1);
-    expect(fast[0].videoId).toBe(VIDEO);
+
+  it("are one per user and rule, a block over a warning", () => {
+    const a = simulateDownloader({ pieces: 160, everyMs: 1334 });
+    const b = simulateDownloader({ pieces: 100, everyMs: 1334 }).map((f) => ({
+      ...f,
+      videoId: OTHER,
+    }));
+    // Each alone: b warns, a blocks.
+    expect(fastOn(b).map((f) => f.severity)).toEqual(["warning"]);
+    expect(fastOn(a).map((f) => f.severity)).toEqual(["block"]);
+    for (const served of [
+      [...b, ...a],
+      [...a, ...b],
+    ]) {
+      const fast = fastOn(served);
+      expect(fast).toHaveLength(1);
+      expect(fast[0]).toMatchObject({ videoId: VIDEO, severity: "block" });
+    }
+  });
+
+  it("keep the longer run of two warnings, whichever comes first", () => {
+    const short = simulateDownloader({ pieces: 100, everyMs: 1334 }).map(
+      (f) => ({ ...f, videoId: OTHER }),
+    );
+    const long = simulateDownloader({ pieces: 140, everyMs: 1334 });
+    expect(fastOn(long).map((f) => f.severity)).toEqual(["warning"]);
+    for (const served of [
+      [...short, ...long],
+      [...long, ...short],
+    ]) {
+      expect(fastOn(served)[0].videoId).toBe(VIDEO);
+    }
   });
 
   it("keep users apart", () => {

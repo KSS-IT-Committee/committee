@@ -2,21 +2,24 @@
  * Warnings and automatic blocks, the database side (docs/design.md,
  * "Warnings and blocks"). Every DETECT_MS the worker:
  *
- * 1. loads the last 30 minutes of the viewing log, leaving out each user's
- *    log from before their last lifted block or acknowledged warning (what an
- *    uploader has already dealt with doesn't count again) and users who are
- *    blocked already;
+ * 1. loads the last 30 minutes of the viewing log in one snapshot, leaving
+ *    out each user's log from before their last lifted block or
+ *    acknowledged warning (what an uploader has already dealt with doesn't
+ *    count again) and users who are blocked already;
  * 2. runs the detectors (worker/detect.ts);
  * 3. records each finding: one open alert per user and rule, updated while
  *    it goes on; a block also goes into viewer_blocks and ends the user's
  *    open playbacks (`blocked`) in the same transaction, under the same
  *    per-user lock the app takes to open a playback, so no playback can
- *    start between the two;
- * 4. sends what is due to Discord (worker/notify.ts).
+ *    start between the two.
+ *
+ * Sending to Discord (`sendNotifications`, worker/notify.ts) runs on its own
+ * timer, so a slow webhook never holds detection up.
  *
  * Uploaders are never blocked automatically: what would block them is
  * recorded as a warning (they manage everything, and a block must never
- * lock the admins out).
+ * lock the admins out). Checked under the per-user lock, which granting
+ * uploader rights takes too.
  */
 
 import type { Sql, TransactionSql } from "postgres";
@@ -32,9 +35,10 @@ import {
 } from "./detect.ts";
 import {
   discordMessage,
+  GLOBAL_WINDOW_MS,
+  grewSince,
   MAX_ATTEMPTS,
   type PendingAlert,
-  PER_RULE_MS,
   planNotifications,
   post,
   summaryMessage,
@@ -54,6 +58,18 @@ const RESETS = (sql: Sql) => sql`
     ) x group by username),
   blocked as (
     select username from viewer_blocks where lifted_at is null)`;
+
+/**
+ * A user's reset mark: when an uploader last lifted a block of theirs or
+ * acknowledged one of their warnings (µs, as text; null if never). Read
+ * with the evidence and again under the lock before recording: a change
+ * means the evidence was dealt with meanwhile.
+ */
+const RESET_MARK = (sql: Sql, username: string) => sql`
+  (extract(epoch from greatest(
+    (select max(lifted_at) from viewer_blocks where username = ${username}),
+    (select max(acknowledged_at) from alerts where username = ${username})
+  )) * 1000000)::bigint::text`;
 
 type Row = Record<string, unknown>;
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -77,8 +93,43 @@ export type DetectionResult = {
   blocked: string[];
 };
 
+type Snapshot = {
+  now: number;
+  served: ServedFetch[];
+  refusals: RefusalCount[];
+  started: SessionInfo[];
+  sessions: SessionInfo[];
+  openWarnings: OpenWarning[];
+  /** Each user's reset mark as this snapshot saw it (absent: none). */
+  resets: Map<string, string>;
+};
+
 /** One detection round: load, detect, record. */
 export async function runDetection(sql: Sql): Promise<DetectionResult> {
+  // Everything from one snapshot, so the reset marks match the evidence.
+  const snapshot = (await sql.begin(
+    "isolation level repeatable read read only",
+    (tx: TransactionSql) => load(tx as unknown as Sql),
+  )) as Snapshot;
+  const { resets, ...input } = snapshot;
+  const findings = detect(input);
+  if (findings.length === 0) return { findings: 0, newAlerts: 0, blocked: [] };
+
+  let newAlerts = 0;
+  const blocked: string[] = [];
+  for (const finding of findings) {
+    const result = await record(
+      sql,
+      finding,
+      resets.get(finding.username) ?? null,
+    );
+    if (result.created) newAlerts += 1;
+    if (result.blocked) blocked.push(finding.username);
+  }
+  return { findings: findings.length, newAlerts, blocked };
+}
+
+async function load(sql: Sql): Promise<Snapshot> {
   const window = WINDOW_MINUTES;
   const [{ now_ms: nowMs }] = await sql<{ now_ms: string }[]>`
     select (extract(epoch from now()) * 1000)::bigint as now_ms`;
@@ -90,7 +141,7 @@ export async function runDetection(sql: Sql): Promise<DetectionResult> {
       select pf.session_id, pf.username, pf.video_id, pf.piece_index,
         (extract(epoch from pf.created_at) * 1000)::bigint as at_ms,
         pf.piece_start_seconds, pf.reported_position_seconds,
-        pf.beat_age_seconds
+        pf.beat_age_seconds, pf.beat_count
       from piece_fetches pf
       left join resets r on r.username = pf.username
       where pf.status = 200 and pf.piece_index is not null
@@ -106,6 +157,7 @@ export async function runDetection(sql: Sql): Promise<DetectionResult> {
     pieceStart: num(row.piece_start_seconds),
     position: num(row.reported_position_seconds),
     beatAge: num(row.beat_age_seconds),
+    beats: num(row.beat_count),
   }));
 
   const refusals = (
@@ -115,8 +167,11 @@ export async function runDetection(sql: Sql): Promise<DetectionResult> {
         count(*) filter (where pf.created_at > now() - interval '5 minutes')::int as in5,
         count(*) filter (where pf.created_at > now() - interval '10 minutes')::int as in10,
         count(*)::int as in30,
-        ((array_agg(distinct pf.session_id::text)
-          filter (where pf.session_id is not null))[1:20])::text[] as sessions
+        -- The playbacks of each rule's window (detect.ts keeps the newest).
+        ((array_agg(distinct pf.session_id::text) filter (where pf.session_id
+          is not null and pf.created_at > now() - interval '5 minutes'))[1:200])::text[] as sessions5,
+        ((array_agg(distinct pf.session_id::text) filter (where pf.session_id
+          is not null and pf.created_at > now() - interval '10 minutes'))[1:200])::text[] as sessions10
       from piece_fetches pf
       left join resets r on r.username = pf.username
       where pf.status <> 200 and pf.reason is not null
@@ -130,7 +185,10 @@ export async function runDetection(sql: Sql): Promise<DetectionResult> {
     in5Min: Number(row.in5),
     in10Min: Number(row.in10),
     in30Min: Number(row.in30),
-    sessionIds: ((row.sessions as string[] | null) ?? []).map(String),
+    sessionIds: {
+      in5Min: ((row.sessions5 as string[] | null) ?? []).map(String),
+      in10Min: ((row.sessions10 as string[] | null) ?? []).map(String),
+    },
   }));
 
   const started = (
@@ -152,7 +210,7 @@ export async function runDetection(sql: Sql): Promise<DetectionResult> {
     ...new Set(
       [
         ...served.map((f) => f.sessionId),
-        ...refusals.flatMap((r) => r.sessionIds),
+        ...refusals.flatMap((r) => r.sessionIds.in10Min),
       ].filter((id): id is string => id !== null && !known.has(id)),
     ),
   ];
@@ -185,68 +243,69 @@ export async function runDetection(sql: Sql): Promise<DetectionResult> {
       }) as OpenWarning,
   );
 
-  const findings = detect({
+  // The same value as RESET_MARK, for every user who has one.
+  const resetRows = await sql<{ username: string; mark: string }[]>`
+    select username, (extract(epoch from max(t)) * 1000000)::bigint::text as mark
+    from (
+      select username, lifted_at as t from viewer_blocks
+        where lifted_at is not null
+      union all
+      select username, acknowledged_at from alerts
+        where acknowledged_at is not null
+    ) x group by username`;
+  return {
     now,
     served,
     refusals,
     started,
     sessions,
     openWarnings,
-  });
-  if (findings.length === 0) return { findings: 0, newAlerts: 0, blocked: [] };
-
-  const uploaders = new Set(
-    (await sql<{ username: string }[]>`select username from uploaders`).map(
-      (row) => row.username,
-    ),
-  );
-  let newAlerts = 0;
-  const blocked: string[] = [];
-  for (const finding of findings) {
-    const result = await record(sql, finding, now, uploaders);
-    if (result.created) newAlerts += 1;
-    if (result.blocked) blocked.push(finding.username);
-  }
-  return { findings: findings.length, newAlerts, blocked };
+    resets: new Map(resetRows.map((r) => [r.username, r.mark])),
+  };
 }
 
 /**
  * Record one finding. Skipped when the user is blocked already, or an
- * uploader lifted a block or acknowledged a warning of theirs after this
- * round's log was read (that log no longer counts).
+ * uploader lifted a block or acknowledged a warning of theirs since the
+ * evidence was read (`seenReset` no longer matches: it no longer counts).
+ * Whether the user is an uploader is read here, under the lock that
+ * granting uploader rights also takes.
  */
 async function record(
   sql: Sql,
   finding: Finding,
-  readAt: number,
-  uploaders: Set<string>,
+  seenReset: string | null,
 ): Promise<{ created: boolean; blocked: boolean }> {
-  const exempt = uploaders.has(finding.username);
-  const severity =
-    finding.severity === "block" && exempt ? "warning" : finding.severity;
-  const summary =
-    finding.severity === "block" && exempt
-      ? `${finding.summary}（アップローダーのためブロックしません）`
-      : finding.summary;
   return (await sql.begin(async (tx: TransactionSql) => {
     await tx`select pg_advisory_xact_lock(${USER_LOCK}, hashtext(${finding.username}))`;
-    const [state] = await tx<{ reset_ms: string | null; blocked: boolean }[]>`
-      select (extract(epoch from greatest(
-          (select max(lifted_at) from viewer_blocks where username = ${finding.username}),
-          (select max(acknowledged_at) from alerts where username = ${finding.username})
-        )) * 1000)::bigint as reset_ms,
+    const [state] = await tx<
+      { reset: string | null; blocked: boolean; uploader: boolean }[]
+    >`
+      select ${RESET_MARK(tx as unknown as Sql, finding.username)} as reset,
         exists (select 1 from viewer_blocks
-          where username = ${finding.username} and lifted_at is null) as blocked`;
+          where username = ${finding.username} and lifted_at is null) as blocked,
+        exists (select 1 from uploaders
+          where username = ${finding.username}) as uploader`;
     if (state.blocked) return { created: false, blocked: false };
-    if (state.reset_ms !== null && Number(state.reset_ms) > readAt - 1000) {
+    if ((state.reset ?? null) !== seenReset) {
       return { created: false, blocked: false };
     }
+    const exempt = state.uploader;
+    const severity =
+      finding.severity === "block" && exempt ? "warning" : finding.severity;
+    const summary =
+      finding.severity === "block" && exempt
+        ? `${finding.summary}（アップローダーのためブロックしません）`
+        : finding.summary;
 
     const [open] = await tx<
-      { id: string; severity: string; evidence: unknown; stale: boolean }[]
+      {
+        id: string;
+        severity: string;
+        notified_counts: Record<string, number> | null;
+      }[]
     >`
-      select id, severity, evidence,
-        (notified_at is null or notified_at < now() - make_interval(secs => ${PER_RULE_MS / 1000})) as stale
+      select id, severity, notified_counts
       from alerts
       where username = ${finding.username} and rule = ${finding.rule}
         and acknowledged_at is null
@@ -255,12 +314,9 @@ async function record(
     let created = false;
     if (open) {
       const raise = open.severity === "warning" && severity === "block";
-      // Still going on: a reminder at most every 10 min (notify.ts), and only
-      // when the numbers grew.
-      const grew =
-        JSON.stringify(
-          (open.evidence as { counts?: unknown } | null)?.counts ?? null,
-        ) !== JSON.stringify(finding.evidence.counts);
+      // Still going on: a reminder when the numbers grew since the last
+      // message (notify.ts holds it to one per 10 min).
+      const grew = grewSince(open.notified_counts, finding.evidence.counts);
       await tx`
         update alerts set
           last_seen_at = now(),
@@ -269,7 +325,7 @@ async function record(
           video_id = coalesce(${finding.videoId}, video_id),
           video_title = coalesce(${finding.videoTitle?.slice(0, 200) ?? null}, video_title),
           severity = ${raise ? "block" : open.severity},
-          notify_pending = notify_pending or ${raise || (grew && open.stale)},
+          notify_pending = notify_pending or ${raise || grew},
           notify_attempts = case when ${raise} then 0 else notify_attempts end
         where id = ${open.id}`;
       alertId = Number(open.id);
@@ -311,7 +367,8 @@ export type NotifyResult = {
 /**
  * Send what is due. Without a webhook (PR previews, local runs) the due
  * alerts are marked done without sending, so nothing piles up to be sent
- * once one is configured.
+ * once one is configured. Only the worker's one notification timer calls
+ * this, never two at once.
  */
 export async function sendNotifications(
   sql: Sql,
@@ -326,6 +383,7 @@ export async function sendNotifications(
   };
   const pendingRows = await sql<Row[]>`
     select id, username, rule, severity, summary, video_title,
+      evidence -> 'counts' as counts,
       (extract(epoch from first_seen_at) * 1000)::bigint as first_ms,
       (extract(epoch from last_seen_at) * 1000)::bigint as last_ms,
       (notified_at is not null) as notified_before
@@ -336,11 +394,18 @@ export async function sendNotifications(
   if (pendingRows.length === 0) return result;
   if (!webhook) {
     await sql`
-      update alerts set notify_pending = false
+      update alerts set notify_pending = false,
+        notified_counts = evidence -> 'counts'
       where id in ${sql(pendingRows.map((r) => String(r.id)))}`;
     result.skipped = pendingRows.length;
     return result;
   }
+  const counts = new Map(
+    pendingRows.map((row) => [
+      Number(row.id),
+      (row.counts ?? {}) as Record<string, number>,
+    ]),
+  );
   const pending: PendingAlert[] = pendingRows.map((row) => ({
     id: Number(row.id),
     username: String(row.username),
@@ -355,51 +420,61 @@ export async function sendNotifications(
   const [{ now_ms }] = await sql<{ now_ms: string }[]>`
     select (extract(epoch from now()) * 1000)::bigint as now_ms`;
   const now = Number(now_ms);
-  const sentRows = await sql<Row[]>`
+  // The global limit counts messages posted (one per post), the per-rule
+  // hold when each user and rule was last told.
+  const posted = await sql<{ at_ms: string }[]>`
+    select (extract(epoch from sent_at) * 1000)::bigint as at_ms
+    from alert_notifications
+    where sent_at > now() - make_interval(secs => ${GLOBAL_WINDOW_MS / 1000})`;
+  const toldRows = await sql<Row[]>`
     select username, rule,
-      (extract(epoch from notified_at) * 1000)::bigint as at_ms
+      (extract(epoch from max(notified_at)) * 1000)::bigint as at_ms
     from alerts
-    where notified_at > now() - interval '10 minutes'`;
-  const lastByRule = new Map<string, number>();
-  for (const row of sentRows) {
-    const key = `${row.username}\n${row.rule}`;
-    lastByRule.set(key, Math.max(lastByRule.get(key) ?? 0, Number(row.at_ms)));
-  }
+    where notified_at > now() - interval '10 minutes'
+    group by username, rule`;
+  const lastByRule = new Map(
+    toldRows.map((row) => [`${row.username}\n${row.rule}`, Number(row.at_ms)]),
+  );
   const plan = planNotifications(
     pending,
-    sentRows.map((row) => Number(row.at_ms)),
+    posted.map((row) => Number(row.at_ms)),
     lastByRule,
     now,
   );
 
+  const delivered = async (ids: number[]) => {
+    await sql.begin(async (tx: TransactionSql) => {
+      await tx`insert into alert_notifications (alerts) values (${ids.length})`;
+      for (const id of ids) {
+        await tx`
+          update alerts set notify_pending = false, notify_attempts = 0,
+            notified_at = now(), notified_counts = ${tx.json(counts.get(id) ?? {})}
+          where id = ${id}`;
+      }
+    });
+  };
+  const undelivered = async (ids: number[]) => {
+    await sql`
+      update alerts set notify_attempts = notify_attempts + 1,
+        notify_pending = notify_attempts + 1 < ${MAX_ATTEMPTS}
+      where id in ${sql(ids.map(String))}`;
+  };
   for (const alert of plan.send) {
     if (await post(webhook, discordMessage(alert, origin))) {
-      await sql`
-        update alerts set notify_pending = false, notify_attempts = 0,
-          notified_at = now()
-        where id = ${alert.id}`;
+      await delivered([alert.id]);
       result.sent += 1;
     } else {
-      await sql`
-        update alerts set notify_attempts = notify_attempts + 1,
-          notify_pending = notify_attempts + 1 < ${MAX_ATTEMPTS}
-        where id = ${alert.id}`;
+      await undelivered([alert.id]);
       result.failed += 1;
     }
   }
   if (plan.summarize.length > 0) {
-    const ids = plan.summarize.map((a) => String(a.id));
+    const ids = plan.summarize.map((a) => a.id);
     if (await post(webhook, summaryMessage(plan.summarize, origin))) {
-      await sql`
-        update alerts set notify_pending = false, notify_attempts = 0,
-          notified_at = now()
-        where id in ${sql(ids)}`;
+      await delivered(ids);
       result.summarized = ids.length;
     } else {
-      await sql`
-        update alerts set notify_attempts = notify_attempts + 1,
-          notify_pending = notify_attempts + 1 < ${MAX_ATTEMPTS}
-        where id in ${sql(ids)}`;
+      await undelivered(ids);
       result.failed += ids.length;
     }
   }
@@ -419,5 +494,7 @@ export async function purgeAlerts(
     delete from alerts
     where acknowledged_at is not null
       and acknowledged_at < now() - make_interval(days => ${days})`;
+  // Only the 10-minute message limit reads these.
+  await sql`delete from alert_notifications where sent_at < now() - interval '1 day'`;
   return { alerts: alerts.count, blocks: blocks.count };
 }

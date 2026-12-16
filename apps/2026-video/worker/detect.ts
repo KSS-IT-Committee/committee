@@ -28,6 +28,8 @@ export type ServedFetch = {
   /** Where the player last said it was, and how long ago (seconds). */
   position: number | null;
   beatAge: number | null;
+  /** The playback's heartbeat count at this request (null on old rows). */
+  beats: number | null;
 };
 
 /** Refused requests of one user for one reason, counted by window. */
@@ -37,7 +39,8 @@ export type RefusalCount = {
   in5Min: number;
   in10Min: number;
   in30Min: number;
-  sessionIds: string[];
+  /** Playbacks refused within the last 5 and 10 minutes. */
+  sessionIds: { in5Min: string[]; in10Min: string[] };
 };
 
 /** A playback started in the window, or one the window's fetches name. */
@@ -338,24 +341,31 @@ function heartbeatRules(
       }
       continue;
     }
-    const times = fetches.map((f) => f.at);
-    const spanSeconds = (Math.max(...times) - Math.min(...times)) / 1000;
+    const ordered = [...fetches].sort((a, b) => a.at - b.at);
+    const spanSeconds = (ordered[ordered.length - 1].at - ordered[0].at) / 1000;
+    // Heartbeats during the fetching (the counter's growth over it), not
+    // since the playback began.
+    const counted = ordered.filter((f) => f.beats !== null);
+    const beats =
+      counted.length > 0
+        ? counted[counted.length - 1].beats! - counted[0].beats!
+        : session.heartbeats;
     if (
       spanSeconds >= sb.minSpanSeconds &&
-      session.heartbeats < spanSeconds / sb.secondsPerBeat
+      beats < spanSeconds / sb.secondsPerBeat
     ) {
       keep({
         username: session.username,
         rule: "sparse-heartbeat",
         severity: "warning",
-        summary: `${round(spanSeconds / 60)} 分間の取得で応答が ${session.heartbeats} 回だけ`,
+        summary: `${round(spanSeconds / 60)} 分間の取得で応答が ${beats} 回だけ`,
         videoId: session.videoId,
         videoTitle: session.videoTitle,
         evidence: evidence(
           {
             pieces,
             spanSeconds: round(spanSeconds),
-            heartbeats: session.heartbeats,
+            heartbeats: beats,
           },
           [id],
           sessions,
@@ -414,7 +424,7 @@ const REFUSAL_RULES: {
     reasons: ["forbidden"],
     window: "in10Min",
     warn: THRESHOLDS.forbidden.warnIn10Min,
-    block: THRESHOLDS.forbidden.blockIn10Min,
+    block: null,
     text: (n, m) => `${m} 分間に再生画面以外から ${n} 回取得を試行`,
   },
   {
@@ -444,7 +454,7 @@ function refusalRules(
       const n = matching.reduce((sum, c) => sum + c[rule.window], 0);
       const severity = level(n, rule.warn, rule.block);
       if (!severity) continue;
-      const ids = matching.flatMap((c) => c.sessionIds);
+      const ids = matching.flatMap((c) => c.sessionIds[rule.window]);
       out.push({
         username,
         rule: rule.rule,
@@ -523,10 +533,12 @@ function sessionRules(
  * together they are not. Counts this round's warnings and the open ones
  * seen within the window.
  */
+const NOT_COMBINED = new Set<RuleId>(["forbidden"]);
+
 function combined(input: DetectInput, findings: Finding[]): Finding[] {
   const rules = new Map<string, Set<RuleId>>();
   const add = (username: string, rule: RuleId) => {
-    if (rule === "combined") return;
+    if (rule === "combined" || NOT_COMBINED.has(rule)) return;
     let set = rules.get(username);
     if (!set) rules.set(username, (set = new Set()));
     set.add(rule);
@@ -567,14 +579,15 @@ export function detect(input: DetectInput): Finding[] {
     ...refusalRules(input, sessions),
     ...sessionRules(input, sessions),
   ];
-  // fast-run is per video: keep each user's worst.
+  // fast-run is per video: keep each user's worst, a block over a
+  // warning, then the longer run.
   const best = new Map<string, Finding>();
+  const rank = (f: Finding) =>
+    (f.severity === "block" ? 1e12 : 0) + (f.evidence.counts.mediaSeconds ?? 0);
   for (const f of findings) {
     const key = `${f.username}\n${f.rule}`;
     const had = best.get(key);
-    if (!had || (f.severity === "block" && had.severity === "warning")) {
-      best.set(key, f);
-    }
+    if (!had || rank(f) > rank(had)) best.set(key, f);
   }
   const unique = [...best.values()];
   return [...unique, ...combined(input, unique)];

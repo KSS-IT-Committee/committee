@@ -119,8 +119,14 @@ export const THRESHOLDS = {
    * Many mean pieces fetched without the heartbeat. Warning only.
    */
   ticketExpired: { warnIn10Min: 20 },
-  /** No `Sec-Fetch-Site: same-origin`: never the player in a browser. */
-  forbidden: { warnIn10Min: 1, blockIn10Min: 10 },
+  /**
+   * No `Sec-Fetch-Site` header at all: not a browser (the player can't
+   * start without it). Warning only, and not counted by `combined`: an old
+   * browser sent here by another site would look the same, so it must
+   * never add up to a block. Requests another site sends a browser here
+   * with (`cross-site`) count for nothing.
+   */
+  forbidden: { warnIn10Min: 1 },
   /**
    * Malformed requests (400) and pieces that don't exist for the user
    * (404): the player stops at the first 404 and never sends a 400.
@@ -137,7 +143,10 @@ export const THRESHOLDS = {
    * 30 min: phone + laptop + tablet is three; five is an account shared.
    */
   devices: { warn: 3, block: 5 },
-  /** Open warnings of this many different rules within 30 min → block. */
+  /**
+   * Open warnings of this many different rules within 30 min → block
+   * (rules another site could trigger, `forbidden`, don't count).
+   */
   combined: { rules: 3 },
 } as const;
 

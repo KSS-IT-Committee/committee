@@ -1,9 +1,57 @@
 {
-  "id": "67d43f7e-94c5-4bed-b169-bdf1cecabd0c",
+  "id": "64fbae45-bd46-4b37-be9a-53f92c6a3c39",
   "prevId": "42127a91-2686-40f8-8fe2-f242eca5ce39",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
+    "public.alert_notifications": {
+      "name": "alert_notifications",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigserial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "sent_at": {
+          "name": "sent_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "alerts": {
+          "name": "alerts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "alert_notifications_sent_at_idx": {
+          "name": "alert_notifications_sent_at_idx",
+          "columns": [
+            {
+              "expression": "sent_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.alerts": {
       "name": "alerts",
       "schema": "",
@@ -105,6 +153,12 @@
         "notified_at": {
           "name": "notified_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "notified_counts": {
+          "name": "notified_counts",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         }
@@ -317,6 +371,12 @@
         "beat_age_seconds": {
           "name": "beat_age_seconds",
           "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "beat_count": {
+          "name": "beat_count",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         }
