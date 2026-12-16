@@ -389,15 +389,18 @@ export async function sendNotifications(
       (notified_at is not null) as notified_before
     from alerts
     where notify_pending and notify_attempts < ${MAX_ATTEMPTS}
-    order by id
+    -- Blocks first, so none waits behind a pile of warnings.
+    order by (severity = 'block') desc, id
     limit 200`;
   if (pendingRows.length === 0) return result;
   if (!webhook) {
-    await sql`
+    // One statement over the rows as they are now: one raised meanwhile is
+    // either cleared here too (nothing is sent anyway) or stays pending.
+    const cleared = await sql`
       update alerts set notify_pending = false,
         notified_counts = evidence -> 'counts'
-      where id in ${sql(pendingRows.map((r) => String(r.id)))}`;
-    result.skipped = pendingRows.length;
+      where notify_pending and notify_attempts < ${MAX_ATTEMPTS}`;
+    result.skipped = cleared.count;
     return result;
   }
   const counts = new Map(
@@ -442,40 +445,53 @@ export async function sendNotifications(
     now,
   );
 
-  const delivered = async (ids: number[]) => {
+  // Detection runs meanwhile, and may raise an alert from warning to block
+  // while its warning is being posted. Severity only ever goes that way, so
+  // the severity selected is the revision that was sent: the bookkeeping
+  // below applies to it only, and a block raised since stays pending (its
+  // attempts were reset when it was raised). Grown numbers need no such
+  // check: notified_counts keeps what was sent, so the next round sees
+  // they grew again.
+  const delivered = async (alerts: PendingAlert[]) => {
     await sql.begin(async (tx: TransactionSql) => {
-      await tx`insert into alert_notifications (alerts) values (${ids.length})`;
-      for (const id of ids) {
+      await tx`insert into alert_notifications (alerts) values (${alerts.length})`;
+      for (const alert of alerts) {
         await tx`
-          update alerts set notify_pending = false, notify_attempts = 0,
-            notified_at = now(), notified_counts = ${tx.json(counts.get(id) ?? {})}
-          where id = ${id}`;
+          update alerts set notified_at = now(),
+            notified_counts = ${tx.json(counts.get(alert.id) ?? {})},
+            notify_pending = severity <> ${alert.severity},
+            notify_attempts = case when severity = ${alert.severity}
+              then 0 else notify_attempts end
+          where id = ${alert.id}`;
       }
     });
   };
-  const undelivered = async (ids: number[]) => {
-    await sql`
-      update alerts set notify_attempts = notify_attempts + 1,
-        notify_pending = notify_attempts + 1 < ${MAX_ATTEMPTS}
-      where id in ${sql(ids.map(String))}`;
+  const undelivered = async (alerts: PendingAlert[]) => {
+    await sql.begin(async (tx: TransactionSql) => {
+      for (const alert of alerts) {
+        await tx`
+          update alerts set notify_attempts = notify_attempts + 1,
+            notify_pending = notify_attempts + 1 < ${MAX_ATTEMPTS}
+          where id = ${alert.id} and severity = ${alert.severity}`;
+      }
+    });
   };
   for (const alert of plan.send) {
     if (await post(webhook, discordMessage(alert, origin))) {
-      await delivered([alert.id]);
+      await delivered([alert]);
       result.sent += 1;
     } else {
-      await undelivered([alert.id]);
+      await undelivered([alert]);
       result.failed += 1;
     }
   }
   if (plan.summarize.length > 0) {
-    const ids = plan.summarize.map((a) => a.id);
     if (await post(webhook, summaryMessage(plan.summarize, origin))) {
-      await delivered(ids);
-      result.summarized = ids.length;
+      await delivered(plan.summarize);
+      result.summarized = plan.summarize.length;
     } else {
-      await undelivered(ids);
-      result.failed += ids.length;
+      await undelivered(plan.summarize);
+      result.failed += plan.summarize.length;
     }
   }
   return result;

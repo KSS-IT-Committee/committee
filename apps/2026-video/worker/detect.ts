@@ -342,10 +342,13 @@ function heartbeatRules(
       continue;
     }
     const ordered = [...fetches].sort((a, b) => a.at - b.at);
-    const spanSeconds = (ordered[ordered.length - 1].at - ordered[0].at) / 1000;
     // Heartbeats during the fetching (the counter's growth over it), not
-    // since the playback began.
+    // since the playback began, over the span of the rows that carry the
+    // counter. Rows logged before it existed (beats null) fall back to the
+    // playback's count over the span of all rows.
     const counted = ordered.filter((f) => f.beats !== null);
+    const sample = counted.length > 0 ? counted : ordered;
+    const spanSeconds = (sample[sample.length - 1].at - sample[0].at) / 1000;
     const beats =
       counted.length > 0
         ? counted[counted.length - 1].beats! - counted[0].beats!

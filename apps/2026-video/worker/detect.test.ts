@@ -343,6 +343,30 @@ describe("heartbeats", () => {
     expect(at(2)[0]?.severity).toBe("warning");
     expect(at(6)).toEqual([]);
   });
+
+  it("measures the counter over its own rows when older rows lack it", () => {
+    // Right after the deploy: 90 rows (360 s) logged without the counter,
+    // then 10 rows (36 s) with it, beating once. A healthy playback.
+    const mixed = (lifetime: number, newFrom = 90) =>
+      only(
+        detect(
+          input({
+            now: T0 + 400_000,
+            served: simulateDownloader({ pieces: 100, everyMs: 4000 }).map(
+              (f, i) => ({
+                ...f,
+                beats: i < newFrom ? null : 30 + (i === 99 ? 1 : 0),
+              }),
+            ),
+            started: [session({ heartbeats: lifetime })],
+          }),
+        ),
+        "sparse-heartbeat",
+      );
+    expect(mixed(31)).toEqual([]);
+    // Enough counter rows to span the minimum: judged on them alone.
+    expect(mixed(31, 20)[0]?.severity).toBe("warning");
+  });
 });
 
 function refusals(
