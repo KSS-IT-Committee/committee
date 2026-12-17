@@ -154,7 +154,8 @@ videos/.<id>.partial/         encrypted output being written (wiped on start)
 videos/<id>/<quality>/NNNNN.seg   the video: one encrypted piece per ~4 s
 cache/<id>/<viewer>/<q>-<n>-<mode>.c   a viewer's watermarked piece, encrypted
 forensic/<id>.part            a leaked copy sent for checking; deleted once
-                              checked (or after a day if never finished)
+                              checked, or after a day if its upload is never
+                              finished (a complete one waits for the worker)
 ```
 
 `<quality>` is the picture's shorter side (480 / 720 / 1080). Everything is
@@ -166,8 +167,9 @@ A long-running Node process in its own container (`Dockerfile.worker`: Node
 24 + Alpine's ffmpeg, uid 1001, under `tini`). It runs the TypeScript as is
 with Node's type stripping, so there is no build step: the worker and the
 code it shares with the app (`lib/video-layout.ts`, `lib/video-crypto.ts`,
-`lib/forensic-*.ts`, `lib/play-plan.ts`, `lib/clip.ts`, `lib/play-token.ts`,
-`lib/format.ts`; each listed in `Dockerfile.worker`) use only erasable
+`lib/forensic-mark.ts`, `lib/forensic-detect.ts`, `lib/forensic-result.ts`,
+`lib/play-plan.ts`, `lib/clip.ts`, `lib/play-token.ts`, `lib/format.ts`;
+each listed in `Dockerfile.worker`; `lib/forensic-rules.ts` is app-only) use only erasable
 TypeScript, Node built-ins and relative `.ts` imports, no `@/` alias or
 `server-only`. Env: `VIDEO_DATABASE_URL`, `VIDEO_STORAGE_DIR` (default
 `/app/files`), `VIDEO_MASTER_KEY`, and optionally `VIDEO_WORKER_THREADS`
@@ -617,6 +619,10 @@ split → copy shrunk to 32×18 (area: each cell's mean luma), 16-bit
   1080p 1255 → 1368 ms per 4 s piece, this dev machine, quiet run; a busy
   rerun gave +13%). Only the 32×18 grid is computed per pixel.
 - `VIDEO_FORENSIC_MARK=off` (app env) leaves it out of newly made pieces.
+- Never a reason to fail a piece: if the mark can't be built (the size's
+  timing unreadable) or the marked encode fails (not by timing out), the
+  piece is made once more without it, logged, and not cached (the next
+  request tries again).
 
 **Detecting.** The worker (or the CLI) decodes the leak twice with ffmpeg
 (64×36 at 10 Hz for timing, 256 wide at 5 Hz for measuring; only the first
@@ -628,7 +634,9 @@ in memory:
    against every ready video; the best must stand out (robust z ≥ 8). Then
    10 s windows are placed ±3 s around their neighbour (sub-frame by a
    parabola); a still window keeps its neighbour's shift; a badly fitting
-   one is searched in the whole video (cut-together leaks).
+   one is searched in the whole video (cut-together leaks). Frames placed
+   outside the stored video (a leak running on past the matched part) are
+   left out.
 2. _Where the picture is in the frame:_ a homography (8 parameters), from a
    coarse grid of sizes (1, 1.12, 0.9 … 0.6) and shifts (±8%), refined by
    Levenberg–Marquardt on 16 pairs of 25-frame averages at blur 4 → 2 → 1.
@@ -645,10 +653,16 @@ in memory:
    (several, when cached pieces were older). Score S = Σ chip × strength;
    the chance that random signs reach S is computed exactly (≤ 128 terms,
    else Hoeffding) and multiplied by the number of candidates
-   (false-match bound). **Match**: ≤ 10⁻⁴ and ≥ 50% of the patterns agree;
-   **possible**: ≤ 10⁻²; **other code**: the code decoded without candidates
-   (soft Viterbi + CRC, needs 12 pieces) fits far better than any candidate.
-   "Footage needed" is the shortest start of the leak that reached a match.
+   (false-match bound: how likely an unmarked or someone else's copy fits
+   this well). **Match**: ≤ 10⁻⁴, ≥ 50% of the patterns agree, and the leak
+   tells the best viewer from every other plausible one (≤ 10⁻² by the same
+   test on just the patterns where their codes differ; on a short excerpt
+   two codes can agree on every bit seen); **possible**: ≤ 10⁻² otherwise;
+   **other code**: the code decoded without candidates (soft Viterbi + CRC,
+   needs all 96 bits measured, i.e. 12 pieces) fits far better than any
+   candidate. That code is linked to a playback only when exactly one
+   playback of this video or its clips has it. "Footage needed" is the
+   shortest start of the leak that reached a match (same rule).
 
 **Measured** (end to end: real worker image converting an 80 s 1080p test
 video with a dark scene; three viewers through the real piece endpoint, one
@@ -694,8 +708,10 @@ screen-recorded leak. A check takes ~30 s for this 80 s leak (2 threads,
 8 MiB pieces to `/api/forensic/<id>` (like uploads; ≤ 4 GiB, at most 5
 checks open at once, refused when the disk would keep < 40 GB free). The
 worker takes the oldest queued check only when no video is waiting for
-conversion, deletes the file when done (or failed), requeues it on
-shutdown. Rows are deleted after 30 days, unfinished uploads after a day,
+conversion, deletes the file when done (or failed; if deleting fails the
+result stays and housekeeping removes the file later), requeues it on
+shutdown, and puts back a check left `running` that it isn't running
+(its outcome couldn't be stored). Rows are deleted after 30 days, unfinished uploads after a day,
 stray files in `forensic/` after an hour. Command line, in the worker
 container (same env; reads the database only):
 

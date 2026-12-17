@@ -19,6 +19,8 @@ import { clipPieces, type PlannedPiece, wholePieces } from "../lib/clip.ts";
 import {
   bestShift,
   blindDecode,
+  HINT_P,
+  preferenceOver,
   SIGNAL_RATE,
   signsCache,
   verdictOf,
@@ -252,7 +254,7 @@ export async function analyzeLeak(options: {
   const videoId =
     options.videoId && isVideoId(options.videoId) ? options.videoId : null;
   progress?.("流出ファイルを読み込み中");
-  const info = await probeLeak(file);
+  const info = await probeLeak(file, signal);
   const leak = await readLeak(file, info, signal);
   const notes: string[] = [];
   const empty: ForensicResult = {
@@ -319,7 +321,7 @@ export async function analyzeLeak(options: {
   }
 
   progress?.("透かしを測定中");
-  const start = await timingStart(best.source);
+  const start = await timingStart(best.source, signal);
   const analysis = await measureLeak({
     source: best.source,
     leak,
@@ -332,7 +334,21 @@ export async function analyzeLeak(options: {
     notes.push(
       "動画は分かりましたが、透かしを測れるフレームがありませんでした",
     );
-    return empty;
+    // The video is known; where in it was never measured.
+    return {
+      ...empty,
+      video: {
+        id: best.video.id,
+        title: best.video.title,
+        from: null,
+        to: null,
+        leakFrom: null,
+        leakTo: null,
+        alignment: { corr: best.corr, z: best.z },
+        clips: [],
+      },
+      frames: analysis?.frames ?? 0,
+    };
   }
   const clips = await sql<
     {
@@ -397,19 +413,49 @@ export async function analyzeLeak(options: {
     total,
   );
   const blind = blindDecode(analysis.pieces, signsOf);
-  const blindPlayback = blind.code
-    ? ((
-        await sql<{ id: string; username: string; created_at: Date }[]>`
-          select id, username, created_at from playback_sessions
-          where code = ${blind.code} order by created_at desc limit 1`
-      )[0] ?? null)
-    : null;
+  // Only a playback of this video or its clips; codes aren't unique, and
+  // two playbacks with the decoded code means it can't be said which.
+  const sameCode = blind.code
+    ? validPlaybacks.filter((p) => p.code === blind.code)
+    : [];
+  const blindPlayback = sameCode.length === 1 ? sameCode[0] : null;
+  if (sameCode.length > 1) {
+    notes.push(
+      `直接読み取ったコード ${blind.code} の視聴が ${sameCode.length} 件あり、どれかは決められません`,
+    );
+  }
   const bestViewer = viewerScores[0] ?? null;
+  // The leak must also tell the best viewer from any other who fits: on
+  // a short excerpt two codes may agree on every bit seen.
+  let rivalP = 0;
+  let rival: string | null = null;
+  if (bestViewer) {
+    const codedOf = new Map(viewerCandidates.map((c) => [c.key, c.codedOf]));
+    for (const other of viewerScores.slice(1)) {
+      if (other.falseMatch > HINT_P) continue;
+      const p = preferenceOver(
+        analysis.pieces,
+        signsOf,
+        codedOf.get(bestViewer.key)!,
+        codedOf.get(other.key)!,
+      );
+      if (p > rivalP) {
+        rivalP = p;
+        rival = other.key;
+      }
+    }
+  }
   const verdict = verdictOf(
     bestViewer,
     total,
-    blind.bitsSeen === 96 ? blind.agreement : null,
+    blind.code !== null ? blind.agreement : null,
+    rivalP,
   );
+  if (bestViewer && rival && rivalP > HINT_P) {
+    notes.push(
+      `この部分だけでは ${bestViewer.key} と ${rival} を区別できません（もっと長い部分があれば確定できます）`,
+    );
+  }
   if (verdict === "other-code") {
     notes.push(
       blind.code
@@ -542,8 +588,9 @@ export async function runForensicJob(options: {
     sql`update forensic_jobs set stage = ${stage.slice(0, 100)},
           updated_at = now() where id = ${job.id}`.catch(() => {});
   };
+  let result: ForensicResult;
   try {
-    const result = await analyzeLeak({
+    result = await analyzeLeak({
       sql,
       storage,
       master,
@@ -552,12 +599,6 @@ export async function runForensicJob(options: {
       progress,
       signal,
     });
-    await sql`
-      update forensic_jobs set status = 'done', result = ${sql.json(result)},
-        stage = null, error = null, finished_at = now(), updated_at = now()
-      where id = ${job.id}`;
-    await rm(file, { force: true });
-    return "done";
   } catch (error) {
     if (signal.aborted) {
       await sql`
@@ -571,17 +612,56 @@ export async function runForensicJob(options: {
       update forensic_jobs set status = 'failed', error = ${message},
         stage = null, finished_at = now(), updated_at = now()
       where id = ${job.id}`;
-    await rm(file, { force: true });
+    await removeLeak(file, job.id);
     return "failed";
+  }
+  await sql`
+    update forensic_jobs set status = 'done', result = ${sql.json(result)},
+      stage = null, error = null, finished_at = now(), updated_at = now()
+    where id = ${job.id}`;
+  await removeLeak(file, job.id);
+  return "done";
+}
+
+/**
+ * Delete a checked leak. A failure is logged and leaves the check as it is
+ * (its result stays); housekeeping (purgeForensic) removes the file later,
+ * as no live check owns it any more.
+ */
+async function removeLeak(file: string, id: string): Promise<void> {
+  try {
+    await rm(file, { force: true });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        at: new Date().toISOString(),
+        message: "could not delete a checked leak; housekeeping retries",
+        id,
+        error: (error as Error).message,
+      }),
+    );
   }
 }
 
-/** Startup: a check that was running when the worker stopped runs again. */
-export async function recoverForensicJobs(sql: Sql): Promise<number> {
+/**
+ * Put checks left `running` back in the queue: at startup every one (only
+ * one worker runs, so none is really running), and later any one this
+ * worker isn't running (its outcome could not be stored, e.g. the database
+ * was away). Only rows still `running`, so a stored result is never redone,
+ * and (later) only ones started `minAgeSeconds` ago, so a check claimed
+ * just as this runs is left alone.
+ */
+export async function recoverForensicJobs(
+  sql: Sql,
+  minAgeSeconds = 0,
+): Promise<number> {
   const rows = await sql`
     update forensic_jobs set status = 'queued', stage = null,
       started_at = null, updated_at = now()
-    where status = 'running' returning id`;
+    where status = 'running'
+      and coalesce(started_at, updated_at)
+        <= now() - make_interval(secs => ${minAgeSeconds})
+    returning id`;
   return rows.length;
 }
 

@@ -7,7 +7,8 @@ describe("chanceText", () => {
   it("reads small chances as powers of ten, never rounding down", () => {
     expect(chanceText(3e-9)).toBe("10^-8 以下");
     expect(chanceText(1e-4)).toBe("10^-4 以下");
-    expect(chanceText(0.05)).toBe("5%");
+    expect(chanceText(0.05)).toBe("5% 以下");
+    expect(chanceText(0.022218)).toBe("3% 以下");
     expect(chanceText(0.7)).toBe("—");
     expect(chanceText(0)).toBe("ほぼ 0");
   });

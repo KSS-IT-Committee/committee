@@ -7,7 +7,7 @@
  * No database here: callers pass the stored video and the candidates.
  */
 
-import { spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 
 import {
   alignLeak,
@@ -43,8 +43,8 @@ import { readProbe } from "./plan.ts";
 const SIGNAL_SIZE = { width: 64, height: 36 };
 /** The original's frames for measuring, per picture (aspect kept). */
 const ORIGINAL_WIDTH = 128;
-/** The leak's frames for measuring (aspect kept). */
-const LEAK_WIDTH = 256;
+/** The leak's frames for measuring: the longer side (aspect kept). */
+const LEAK_SIZE = 256;
 /** Leak frames measured per second (the pattern changes over ~1 s). */
 const MEASURE_RATE = 5;
 /** Only this much of the leak is analysed (seconds from its start). */
@@ -73,13 +73,65 @@ export type StoredSource = {
 type Frame = { time: number; data: Uint8Array };
 
 /**
+ * Start a program that a stop (`signal`) kills: refused when already
+ * stopped, killed on a later stop, the listener removed when it exits.
+ */
+function startChild(
+  command: string,
+  args: string[],
+  signal?: AbortSignal,
+): ChildProcessWithoutNullStreams {
+  if (signal?.aborted) throw new Error("stopped");
+  const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+  if (signal) {
+    const abort = () => child.kill("SIGKILL");
+    signal.addEventListener("abort", abort, { once: true });
+    child.once("close", () => signal.removeEventListener("abort", abort));
+  }
+  // A program may stop reading early; its exit code says why.
+  child.stdin.on("error", () => {});
+  return child;
+}
+
+/** Run a program to the end; its stdout, or an error with `failure`. */
+function runChild(
+  command: string,
+  args: string[],
+  input: Buffer | null,
+  failure: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = startChild(command, args, signal);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    let text = "";
+    child.stdout.on("data", (c: Buffer) => (text += c.toString()));
+    child.stderr.resume();
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (signal?.aborted) reject(new Error("stopped"));
+      else if (code === 0) resolve(text);
+      else reject(new Error(failure));
+    });
+    child.stdin.end(input ?? undefined);
+  });
+}
+
+/**
  * Run ffmpeg writing raw gray frames of `width`×`height` to stdout, with a
  * showinfo filter last so each frame's own time can be read from stderr;
- * calls `onFrame` with every frame in order. `feed` writes the input to
- * stdin (for the input "pipe:0"). Aborting `signal` kills it.
+ * calls `onFrame` with every frame in order. `map` picks the video stream
+ * (default the first). `feed` writes the input to stdin (for the input
+ * "pipe:0"); success waits for it too. Aborting `signal` kills it.
  */
 function decodeGray(options: {
   inputArgs: string[];
+  map?: string;
   filters: string;
   width: number;
   height: number;
@@ -87,39 +139,43 @@ function decodeGray(options: {
   feed?: (stdin: NodeJS.WritableStream) => Promise<void>;
   signal?: AbortSignal;
 }): Promise<void> {
-  const { width, height } = options;
+  const { width, height, signal } = options;
   const size = width * height;
   return new Promise((resolve, reject) => {
-    const child = spawn(
-      "nice",
-      [
-        "-n",
-        "15",
-        "ffmpeg",
-        "-hide_banner",
-        "-nostdin",
-        "-loglevel",
-        "info",
-        "-threads",
-        "2",
-        ...options.inputArgs,
-        "-map",
-        "0:v:0",
-        "-an",
-        "-sn",
-        "-dn",
-        "-vf",
-        `${options.filters},scale=${width}:${height}:flags=area,format=gray,showinfo`,
-        "-fps_mode",
-        "passthrough",
-        "-f",
-        "rawvideo",
-        "pipe:1",
-      ],
-      { stdio: ["pipe", "pipe", "pipe"] },
-    );
-    const abort = () => child.kill("SIGKILL");
-    options.signal?.addEventListener("abort", abort, { once: true });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = startChild(
+        "nice",
+        [
+          "-n",
+          "15",
+          "ffmpeg",
+          "-hide_banner",
+          "-nostdin",
+          "-loglevel",
+          "info",
+          "-threads",
+          "2",
+          ...options.inputArgs,
+          "-map",
+          options.map ?? "0:v:0",
+          "-an",
+          "-sn",
+          "-dn",
+          "-vf",
+          `${options.filters},scale=${width}:${height}:flags=area,format=gray,showinfo`,
+          "-fps_mode",
+          "passthrough",
+          "-f",
+          "rawvideo",
+          "pipe:1",
+        ],
+        signal,
+      );
+    } catch (error) {
+      reject(error);
+      return;
+    }
     const times: number[] = [];
     const pending: Uint8Array[] = [];
     let buffer: Buffer = Buffer.alloc(0);
@@ -148,42 +204,72 @@ function decodeGray(options: {
       }
       flush();
     });
+    // The feed settles on its own (finished, or stdin closed under it); a
+    // failed one (a piece that can't be read) stops ffmpeg.
+    const fed: Promise<void> = options.feed
+      ? options
+          .feed(child.stdin)
+          .then(() => {
+            child.stdin.end();
+          })
+          .catch((error: unknown) => {
+            child.kill("SIGKILL");
+            throw error;
+          })
+      : Promise.resolve().then(() => {
+          child.stdin.end();
+        });
+    fed.catch(() => {});
     child.on("error", reject);
     child.on("close", (code, sig) => {
-      options.signal?.removeEventListener("abort", abort);
       flush();
-      if (options.signal?.aborted) reject(new Error("stopped"));
-      else if (code === 0) resolve();
-      else {
-        reject(
-          new Error(
-            `ffmpeg exited with ${sig ?? code}: ${tail.trim().slice(-800)}`,
-          ),
+      if (signal?.aborted) {
+        reject(new Error("stopped"));
+      } else if (code === 0) {
+        fed.then(resolve, reject);
+      } else {
+        fed.then(
+          () =>
+            reject(
+              new Error(
+                `ffmpeg exited with ${sig ?? code}: ${tail.trim().slice(-800)}`,
+              ),
+            ),
+          reject,
         );
       }
     });
-    child.stdin.on("error", () => {});
-    if (!options.feed) {
-      child.stdin.end();
-      return;
-    }
-    options
-      .feed(child.stdin)
-      .then(() => child.stdin.end())
-      .catch((error) => {
-        child.kill("SIGKILL");
-        reject(error);
-      });
   });
 }
 
-/** Write the stored pieces `from`..`to` in order, minding backpressure. */
+/**
+ * Write the stored pieces `from`..`to` in order, minding backpressure.
+ * Stops (without error) when stdin closes under it: ffmpeg has stopped
+ * reading, and its exit says why.
+ */
 function feedPieces(source: StoredSource, from: number, to: number) {
   return async (stdin: NodeJS.WritableStream) => {
+    const stream = stdin as NodeJS.WritableStream & {
+      destroyed?: boolean;
+      writableEnded?: boolean;
+    };
+    const closed = () => stream.destroyed === true || stream.writableEnded;
     for (let i = from; i <= to; i++) {
       const plain = await source.readPiece(i);
+      if (closed()) return;
       if (!stdin.write(plain)) {
-        await new Promise<void>((done) => stdin.once("drain", () => done()));
+        await new Promise<void>((done) => {
+          const settle = () => {
+            stdin.off("drain", settle);
+            stdin.off("close", settle);
+            stdin.off("error", settle);
+            done();
+          };
+          stdin.on("drain", settle);
+          stdin.on("close", settle);
+          stdin.on("error", settle);
+        });
+        if (closed()) return;
       }
     }
   };
@@ -219,10 +305,14 @@ export async function originalSignal(
 }
 
 /** Where the first stored piece starts (as lib/playback.ts sizeTiming). */
-export async function timingStart(source: StoredSource): Promise<number> {
+export async function timingStart(
+  source: StoredSource,
+  signal?: AbortSignal,
+): Promise<number> {
   const plain = await source.readPiece(0);
-  const out = await new Promise<string>((resolve, reject) => {
-    const child = spawn("ffprobe", [
+  const out = await runChild(
+    "ffprobe",
+    [
       "-v",
       "error",
       "-f",
@@ -232,16 +322,11 @@ export async function timingStart(source: StoredSource): Promise<number> {
       "-of",
       "json",
       "pipe:0",
-    ]);
-    let text = "";
-    child.stdout.on("data", (c: Buffer) => (text += c.toString()));
-    child.stdin.on("error", () => {});
-    child.on("error", reject);
-    child.on("close", (code) =>
-      code === 0 ? resolve(text) : reject(new Error("ffprobe failed")),
-    );
-    child.stdin.end(plain);
-  });
+    ],
+    plain,
+    "ffprobe failed",
+    signal,
+  );
   const start = Number(
     (JSON.parse(out) as { format?: { start_time?: string } }).format
       ?.start_time,
@@ -250,14 +335,20 @@ export async function timingStart(source: StoredSource): Promise<number> {
 }
 
 export type LeakInfo = {
+  /** ffprobe's index of the moving picture (not cover art). */
+  videoStream: number;
   width: number;
   height: number;
   durationSeconds: number;
 };
 
-export async function probeLeak(file: string): Promise<LeakInfo> {
-  const json = await new Promise<string>((resolve, reject) => {
-    const child = spawn("ffprobe", [
+export async function probeLeak(
+  file: string,
+  signal?: AbortSignal,
+): Promise<LeakInfo> {
+  const json = await runChild(
+    "ffprobe",
+    [
       "-v",
       "error",
       "-print_format",
@@ -265,16 +356,11 @@ export async function probeLeak(file: string): Promise<LeakInfo> {
       "-show_format",
       "-show_streams",
       file,
-    ]);
-    let text = "";
-    child.stdout.on("data", (c: Buffer) => (text += c.toString()));
-    child.on("error", reject);
-    child.on("close", (code) =>
-      code === 0
-        ? resolve(text)
-        : reject(new Error("動画として読み込めませんでした")),
-    );
-  });
+    ],
+    null,
+    "動画として読み込めませんでした",
+    signal,
+  );
   const probe = readProbe(JSON.parse(json));
   if (!probe) throw new Error("映像が入っていないファイルです");
   return probe;
@@ -291,8 +377,10 @@ export async function readLeak(
 ): Promise<{ signal: Signal; frames: Frame[]; width: number; height: number }> {
   const times: number[] = [];
   const features: Float32Array[] = [];
+  const map = `0:${info.videoStream}`;
   await decodeGray({
     inputArgs: ["-t", String(MAX_ANALYSIS_SECONDS), "-i", file],
+    map,
     filters: every(10),
     ...SIGNAL_SIZE,
     onFrame: (f) => {
@@ -303,11 +391,19 @@ export async function readLeak(
     },
     signal,
   });
-  const width = LEAK_WIDTH;
-  const height = evenHeight(LEAK_WIDTH, info.width, info.height);
+  // LEAK_SIZE on the longer side: a portrait leak keeps as few pixels as a
+  // landscape one.
+  const landscape = info.width >= info.height;
+  const width = landscape
+    ? LEAK_SIZE
+    : evenHeight(LEAK_SIZE, info.height, info.width);
+  const height = landscape
+    ? evenHeight(LEAK_SIZE, info.width, info.height)
+    : LEAK_SIZE;
   const frames: Frame[] = [];
   await decodeGray({
     inputArgs: ["-t", String(MAX_ANALYSIS_SECONDS), "-i", file],
+    map,
     filters: every(MEASURE_RATE),
     width,
     height,
@@ -478,9 +574,23 @@ export async function measureLeak(options: {
   const { source, leak, original, start, progress, signal } = options;
   const aligned = alignLeak(leak.signal, original);
   if (!aligned || aligned.windows.length === 0) return null;
+  const windows = markWindows(
+    start,
+    source.segmentSeconds,
+    0,
+    source.segmentSeconds.length - 1,
+  );
+  // Only frames placed inside the stored video: a leak running on past the
+  // matched part keeps its last window's shift, which may point after the
+  // end (or before the start), where there is nothing to compare.
+  const storedStart = windows[0]?.start ?? start;
+  const storedEnd = windows.at(-1)?.end ?? start;
   const placed = leak.frames
     .map((f) => ({ f, t: storedTimeOf(aligned.windows, f.time) }))
-    .filter((x): x is { f: Frame; t: number } => x.t !== null)
+    .filter(
+      (x): x is { f: Frame; t: number } =>
+        x.t !== null && x.t >= storedStart && x.t < storedEnd,
+    )
     .sort((a, b) => a.t - b.t);
   if (placed.length === 0) return null;
   progress?.("元動画のフレームを読み込み中");
@@ -522,12 +632,6 @@ export async function measureLeak(options: {
   const { warp, cost } = fitWarp(pairsAt);
 
   progress?.("透かしを測定中");
-  const windows = markWindows(
-    start,
-    source.segmentSeconds,
-    0,
-    source.segmentSeconds.length - 1,
-  );
   const inputOf = (p: (typeof pairs)[number]): MeasureInput => {
     const original = toGray(p.original, ow, oh);
     return {

@@ -790,9 +790,8 @@ export const MATCH_P = 1e-4;
 export const HINT_P = 1e-2;
 
 /**
- * Seconds of leaked footage a candidate needed for a match (falseMatch ≤
- * MATCH_P among `candidates`), counting pieces in leak order; null if it
- * never got there.
+ * Seconds of leaked footage a candidate needed for a match (isMatch among
+ * `candidates`), counting pieces in leak order; null if it never got there.
  */
 export function footageNeeded(
   pieces: PieceMeasure[],
@@ -803,8 +802,8 @@ export function footageNeeded(
   if (pieces.length === 0) return null;
   const from = pieces[0].leakFrom;
   for (let n = 1; n <= pieces.length; n++) {
-    const { p } = evidenceFor(pieces.slice(0, n), signsOf, codedOf);
-    if (falseMatchBound(p, candidates) <= MATCH_P) {
+    const evidence = evidenceFor(pieces.slice(0, n), signsOf, codedOf);
+    if (isMatch(evidence, candidates)) {
       // To the end of the piece that tipped it, from the first one's start.
       return Math.max(0, pieces[n - 1].leakTo - from);
     }
@@ -825,16 +824,69 @@ export type Verdict = "match" | "possible" | "none" | "other-code";
 export const MATCH_AGREEMENT = 0.5;
 
 /**
+ * Strong enough to name: falseMatch ≤ MATCH_P among `candidates` and at
+ * least MATCH_AGREEMENT of the patterns agreeing.
+ */
+export function isMatch(evidence: Evidence, candidates: number): boolean {
+  return (
+    falseMatchBound(evidence.p, candidates) <= MATCH_P &&
+    evidence.agreement >= MATCH_AGREEMENT
+  );
+}
+
+/**
+ * How surely the leak favours candidate A over candidate B: only the
+ * patterns where their expected signs differ say anything about which of
+ * the two it is (on the others both fit alike). The chance that random
+ * signs on those patterns favour A this much; 1 when they never differ on
+ * the pieces seen (the leak can't tell them apart).
+ */
+export function preferenceOver(
+  pieces: PieceMeasure[],
+  signsOf: SignsOf,
+  codedOfA: (piece: number) => number[][],
+  codedOfB: (piece: number) => number[][],
+): number {
+  const terms: number[] = [];
+  let s = 0;
+  const chipsOf = (codes: number[][], signs: number[], piece: number) => {
+    const sum = new Array(SLOTS).fill(0);
+    for (const coded of codes) {
+      const chips = pieceChips(signs, coded, piece);
+      for (let j = 0; j < SLOTS; j++) sum[j] += chips[j];
+    }
+    return sum.map((v) => (codes.length ? v / Math.sqrt(codes.length) : 0));
+  };
+  for (const p of pieces) {
+    const signs = signsOf(p.piece);
+    const a = chipsOf(codedOfA(p.piece), signs, p.piece);
+    const b = chipsOf(codedOfB(p.piece), signs, p.piece);
+    for (let j = 0; j < SLOTS; j++) {
+      const diff = (a[j] - b[j]) / 2;
+      if (Math.abs(diff) < 1e-9) continue;
+      const term = diff * p.y[j];
+      s += term;
+      terms.push(term);
+    }
+  }
+  return terms.length === 0 ? 1 : signTail(terms, s);
+}
+
+/**
  * The call on the best candidate. `blindAgreement` is how well the code
  * decoded without candidates fits (blindDecode; null when it saw too
  * little): another viewer's code also correlates a little with a wrong
  * candidate, so a candidate that fits far worse than the decoded code is
- * not the one, however small its p.
+ * not the one, however small its p. `rivalP` is preferenceOver the best
+ * against its closest plausible rival (another viewer that also fits): a
+ * match also needs the leak to tell the two apart (≤ HINT_P), else it is
+ * only "possible".
  */
 export function verdictOf(
   best: Evidence | null,
   candidates: number,
   blindAgreement: number | null,
+  rivalP = 0,
 ): Verdict {
   if (!best) return "none";
   const chance = falseMatchBound(best.p, candidates);
@@ -846,15 +898,14 @@ export function verdictOf(
   ) {
     return "other-code";
   }
-  return chance <= MATCH_P && best.agreement >= MATCH_AGREEMENT
-    ? "match"
-    : "possible";
+  return isMatch(best, candidates) && rivalP <= HINT_P ? "match" : "possible";
 }
 
 /**
  * Decoding without candidates: every measured pattern votes for the coded
  * bit it carries, then soft Viterbi and the CRC (forensic-mark.ts). Needs
- * all 96 bits seen, i.e. 12 pieces (~48 s) at least, and a single code.
+ * all 96 bits seen with evidence, i.e. 12 pieces (~48 s) at least, and a
+ * single code; `code` is null otherwise (`bitsSeen` says how far it got).
  */
 export function blindDecode(
   pieces: PieceMeasure[],
@@ -867,11 +918,16 @@ export function blindDecode(
     for (let j = 0; j < SLOTS; j++) {
       const bit = slotBit(p.piece, j);
       soft[bit] += signs[j] * p.y[j];
-      seen[bit] = 1;
+      // Seen only with evidence: a piece with no weight (frames only at
+      // its fades) or a zero measure says nothing about the bit.
+      if (p.weight > 0 && p.y[j] !== 0) seen[bit] = 1;
     }
   }
   const bitsSeen = seen.reduce((a, b) => a + b, 0);
+  if (bitsSeen < CODED_BITS) return { code: null, agreement: 0, bitsSeen };
   const result = decodePayload(soft);
+  // A code that fits the votes no better than chance is no reading.
+  if (!(result.agreement > 0)) return { code: null, agreement: 0, bitsSeen };
   return { ...result, bitsSeen };
 }
 
@@ -1103,6 +1159,20 @@ export type Alignment = {
   corr: number;
 };
 
+/**
+ * A window whose features vary less than this (mean square; the whole
+ * leak's is 1) is a still: kept at its neighbour's shift, never searched.
+ */
+const STILL_ENERGY = 0.01;
+
+function windowEnergy(signal: Signal, from: number, to: number): number {
+  let sum = 0;
+  for (const series of signal.values) {
+    for (let i = from; i < to; i++) sum += series[i] * series[i];
+  }
+  return sum / Math.max(1, (to - from) * signal.values.length);
+}
+
 /** Seconds per window when aligning the leak piecewise. */
 export const WINDOW_SECONDS = 10;
 
@@ -1133,7 +1203,9 @@ export function alignLeak(
       const c = corrAt(leak, original, around + d, from, to);
       if (c > best.corr) best = { shift: around + d, corr: c };
     }
-    if (best.corr < accept) {
+    // A window with (almost) no change in it (a still) can't be placed
+    // anywhere; searching the whole video for it would only cost time.
+    if (best.corr < accept && windowEnergy(leak, from, to) >= STILL_ENERGY) {
       const piece: Signal = {
         start: leak.start + from / SIGNAL_RATE,
         values: leak.values.map((v) => v.slice(from, to)),

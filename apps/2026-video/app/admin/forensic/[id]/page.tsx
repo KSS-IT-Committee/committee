@@ -15,6 +15,7 @@ import {
   chanceText,
   clock,
   type ForensicResult,
+  rangeText,
   VERDICT_TEXT,
 } from "@/lib/forensic-result";
 import { formatDateTime } from "@/lib/format";
@@ -113,8 +114,9 @@ function ResultView({ result }: { result: ForensicResult }) {
         </p>
         {top && result.verdict !== "none" && (
           <p className="text-sm">
-            別人を誤って指す確率 {chanceText(top.falseMatch)}（候補{" "}
-            {result.candidates} 件すべてを考慮）・模様の一致{" "}
+            印のないコピーや他人のコピーが偶然ここまで合う確率{" "}
+            {chanceText(top.falseMatch)}（候補 {result.candidates}{" "}
+            件すべてを考慮した上限）・模様の一致{" "}
             {Math.round(top.agreement * 100)}%
             {top.footageSeconds !== null &&
               `・特定に必要だった長さ 約${Math.ceil(top.footageSeconds)}秒`}
@@ -138,9 +140,9 @@ function ResultView({ result }: { result: ForensicResult }) {
               >
                 {result.video.title}
               </Link>{" "}
-              の {clock(result.video.from)}〜{clock(result.video.to)}
-              （ファイルの {clock(result.video.leakFrom)}〜
-              {clock(result.video.leakTo)}）
+              {rangeText(result.video.from, result.video.to)
+                ? ` の ${rangeText(result.video.from, result.video.to)}（ファイルの ${rangeText(result.video.leakFrom, result.video.leakTo)}）`
+                : "（どの部分かは測れませんでした）"}
             </>
           ) : (
             `特定できません（${result.videosTried} 本と照合）`
@@ -213,7 +215,7 @@ function ResultView({ result }: { result: ForensicResult }) {
             <thead className="text-neutral-500">
               <tr>
                 <th className="py-1 pr-4 font-normal">ログインID</th>
-                <th className="py-1 pr-4 font-normal">誤認の確率</th>
+                <th className="py-1 pr-4 font-normal">偶然の一致（上限）</th>
                 <th className="py-1 pr-4 font-normal">一致</th>
                 <th className="py-1 pr-4 font-normal">必要な長さ</th>
                 <th className="py-1 pr-4 font-normal">この部分のコード</th>
@@ -258,7 +260,7 @@ function ResultView({ result }: { result: ForensicResult }) {
                 <th className="py-1 pr-4 font-normal">ログインID</th>
                 <th className="py-1 pr-4 font-normal">コード</th>
                 <th className="py-1 pr-4 font-normal">再生したもの</th>
-                <th className="py-1 pr-4 font-normal">誤認の確率</th>
+                <th className="py-1 pr-4 font-normal">偶然の一致（上限）</th>
                 <th className="py-1 pr-4 font-normal">一致</th>
               </tr>
             </thead>

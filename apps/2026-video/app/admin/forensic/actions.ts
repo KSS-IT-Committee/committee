@@ -8,7 +8,7 @@ import { revalidatePath } from "next/cache";
 import { forensicJobs, videos } from "@/db/schema";
 import { getViewer, type Viewer } from "@/lib/access";
 import type { ActionState } from "@/lib/action-state";
-import { isUuid } from "@/lib/admin-data";
+import { isUuid, pendingUploadBytes } from "@/lib/admin-data";
 import { FORENSIC_MAX_OPEN, parseForensicSize } from "@/lib/forensic-rules";
 import {
   ensureForensicDir,
@@ -20,6 +20,7 @@ import {
   cleanOriginalName,
   MIN_FREE_DISK_BYTES,
   UPLOAD_CHUNK_BYTES,
+  UPLOAD_START_LOCK,
 } from "@/lib/upload-rules";
 import { videoDb } from "@/lib/video-db";
 
@@ -29,8 +30,6 @@ import { videoDb } from "@/lib/video-db";
  */
 
 const NOT_ALLOWED = "この操作にはアップローダーの権限が必要です";
-// Serialises check starts, like UPLOAD_START_LOCK for uploads.
-const FORENSIC_START_LOCK = 6_062_027;
 
 async function uploaderOrNull(): Promise<Viewer | null> {
   const viewer = await getViewer();
@@ -69,23 +68,22 @@ export async function startForensic(input: {
   let refusal: string | null = null;
   try {
     refusal = await videoDb.transaction(async (tx) => {
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(${FORENSIC_START_LOCK})`,
-      );
-      const [pending] = await tx
-        .select({
-          count: sql<number>`count(*)::int`,
-          bytes: sql<number>`coalesce(sum(${forensicJobs.uploadBytes} - ${forensicJobs.receivedBytes}), 0)::float8`,
-        })
+      // The same lock as video uploads: both reserve room on one disk.
+      await tx.execute(sql`select pg_advisory_xact_lock(${UPLOAD_START_LOCK})`);
+      const [open] = await tx
+        .select({ count: sql<number>`count(*)::int` })
         .from(forensicJobs)
         .where(
           inArray(forensicJobs.status, ["uploading", "queued", "running"]),
         );
-      if ((pending?.count ?? 0) >= FORENSIC_MAX_OPEN) {
+      if ((open?.count ?? 0) >= FORENSIC_MAX_OPEN) {
         return "調べている途中のファイルが多すぎます。終わってからもう一度試してください";
       }
+      // Bytes still to arrive, uploads and checks alike, before free disk
+      // (as reserveUpload does).
+      const { incomingBytes } = await pendingUploadBytes(tx);
       const free = await freeDiskBytes(storage.dir);
-      if (free - (pending?.bytes ?? 0) - size.value < MIN_FREE_DISK_BYTES) {
+      if (free - incomingBytes - size.value < MIN_FREE_DISK_BYTES) {
         return "サーバーのディスクの空きが足りません。管理者に連絡してください";
       }
       if (videoId) {

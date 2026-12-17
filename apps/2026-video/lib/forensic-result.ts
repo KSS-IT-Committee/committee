@@ -4,7 +4,9 @@
  * helpers only, so both sides can import it.
  */
 
-export { formatDuration as clock } from "./format.ts";
+import { formatDuration } from "./format.ts";
+
+export { formatDuration as clock };
 
 /** forensic-detect.ts Verdict, repeated so the page needs no worker code. */
 export type ForensicVerdict = "match" | "possible" | "none" | "other-code";
@@ -51,12 +53,15 @@ export type ForensicResult = {
   video: {
     id: string;
     title: string;
-    /** Where the matched part is, in seconds of the video. */
-    from: number;
-    to: number;
+    /**
+     * Where the matched part is, in seconds of the video; null when the
+     * video was recognised but no frame could be measured.
+     */
+    from: number | null;
+    to: number | null;
     /** The same in seconds of the leaked file. */
-    leakFrom: number;
-    leakTo: number;
+    leakFrom: number | null;
+    leakTo: number | null;
     /** How surely the leak was placed in time (correlation, robust z). */
     alignment: { corr: number; z: number };
     /** Clips of the video that cover the matched part. */
@@ -82,11 +87,24 @@ export type ForensicResult = {
   notes: string[];
 };
 
-/** A small chance as people read it: 0.05 → "5%", 3e-9 → "10^-8 以下"; no evidence (≥ 50%) → "—". */
+/** "1:00〜1:30", or null when the range wasn't measured. */
+export function rangeText(
+  from: number | null,
+  to: number | null,
+): string | null {
+  return from === null || to === null
+    ? null
+    : `${formatDuration(from)}〜${formatDuration(to)}`;
+}
+
+/**
+ * An upper bound on a chance, as people read it, never rounded down:
+ * 0.0222 → "3% 以下", 3e-9 → "10^-8 以下"; no evidence (≥ 50%) → "—".
+ */
 export function chanceText(p: number): string {
   if (!(p > 0)) return "ほぼ 0";
   if (p >= 0.5) return "—";
-  if (p >= 0.01) return `${Math.round(p * 100)}%`;
+  if (p >= 0.01) return `${Math.ceil(p * 100 - 1e-9)}% 以下`;
   const exponent = Math.ceil(Math.log10(p));
   return `10^${exponent} 以下`;
 }

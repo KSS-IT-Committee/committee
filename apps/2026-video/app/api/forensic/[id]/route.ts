@@ -17,8 +17,9 @@ import { videoDb } from "@/lib/video-db";
  *   GET /api/forensic/<id>            -> { status, stage, receivedBytes, uploadBytes }
  *   PUT /api/forensic/<id>?offset=N   body: the bytes at N (one chunk)
  *
- * When the last piece lands the check becomes `queued` for the worker. Only
- * the uploader who started it may send; everyone else gets 404.
+ * When the last piece lands the check becomes `queued` for the worker. Any
+ * uploader may read a check's status (as its page shows it to all of them);
+ * only the uploader who started it may send. Everyone else gets 404.
  */
 
 export const dynamic = "force-dynamic";
@@ -33,7 +34,8 @@ const notFound = () => json({ error: "not found" }, 404);
 
 type Context = { params: Promise<{ id: string }> };
 
-async function ownCheck(id: string) {
+/** The check, if the caller may see it (`mine`: and started it). */
+async function findCheck(id: string, mine: boolean) {
   const viewer = await getViewer();
   if (!viewer?.isUploader || !isUuid(id)) return null;
   const [job] = await videoDb
@@ -48,12 +50,12 @@ async function ownCheck(id: string) {
     .from(forensicJobs)
     .where(eq(forensicJobs.id, id))
     .limit(1);
-  if (!job || job.requestedBy !== viewer.username) return null;
+  if (!job || (mine && job.requestedBy !== viewer.username)) return null;
   return job;
 }
 
 export async function GET(_request: Request, { params }: Context) {
-  const job = await ownCheck((await params).id);
+  const job = await findCheck((await params).id, false);
   if (!job) return notFound();
   return json({
     status: job.status,
@@ -69,7 +71,7 @@ export async function PUT(request: Request, { params }: Context) {
     return json({ error: "forbidden" }, 403);
   }
   const { id } = await params;
-  const job = await ownCheck(id);
+  const job = await findCheck(id, true);
   if (!job) return notFound();
   const storage = storageState();
   if (!storage.enabled) return json({ error: storage.reason }, 503);
@@ -131,7 +133,7 @@ export async function PUT(request: Request, { params }: Context) {
       receivedBytes: forensicJobs.receivedBytes,
     });
   if (!updated) {
-    const now = await ownCheck(id);
+    const now = await findCheck(id, true);
     if (!now) return notFound();
     return json(
       { error: "offset", receivedBytes: now.receivedBytes, status: now.status },

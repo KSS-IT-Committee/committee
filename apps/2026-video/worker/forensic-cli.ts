@@ -20,6 +20,7 @@ import {
   chanceText,
   clock,
   type ForensicResult,
+  rangeText,
   VERDICT_TEXT,
 } from "../lib/forensic-result.ts";
 import { parseMasterKey } from "../lib/video-crypto.ts";
@@ -37,8 +38,10 @@ function report(r: ForensicResult): string {
   lines.push(`判定: ${VERDICT_TEXT[r.verdict]}`);
   if (r.video) {
     lines.push(
-      `動画: ${r.video.title} (${r.video.id}) ${clock(r.video.from)}–${clock(r.video.to)}` +
-        ` ← ファイルの ${clock(r.video.leakFrom)}–${clock(r.video.leakTo)}` +
+      `動画: ${r.video.title} (${r.video.id}) ` +
+        (rangeText(r.video.from, r.video.to)
+          ? `${rangeText(r.video.from, r.video.to)} ← ファイルの ${rangeText(r.video.leakFrom, r.video.leakTo)}`
+          : "（部分は測れず）") +
         ` (時間合わせ z=${r.video.alignment.z.toFixed(0)})`,
     );
     for (const c of r.video.clips) {
@@ -59,7 +62,7 @@ function report(r: ForensicResult): string {
   );
   for (const v of r.viewers) {
     lines.push(
-      `  視聴者 ${v.username}: z=${v.z.toFixed(1)} 誤認の確率 ${chanceText(v.falseMatch)}` +
+      `  視聴者 ${v.username}: z=${v.z.toFixed(1)} 偶然の一致 ${chanceText(v.falseMatch)}` +
         ` 一致率 ${(v.agreement * 100).toFixed(0)}%` +
         (v.footageSeconds !== null
           ? ` 必要な長さ ${v.footageSeconds.toFixed(0)} 秒`
@@ -69,7 +72,7 @@ function report(r: ForensicResult): string {
   }
   for (const p of r.playbacks.slice(0, 5)) {
     lines.push(
-      `  視聴 ${p.id} ${p.username} ${p.code} ${p.createdAt}: z=${p.z.toFixed(1)} 誤認の確率 ${chanceText(p.falseMatch)}`,
+      `  視聴 ${p.id} ${p.username} ${p.code} ${p.createdAt}: z=${p.z.toFixed(1)} 偶然の一致 ${chanceText(p.falseMatch)}`,
     );
   }
   lines.push(

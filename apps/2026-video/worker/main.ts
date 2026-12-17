@@ -146,6 +146,8 @@ let current: { id: string; child: ChildProcess | null } | null = null;
 let wake: (() => void) | null = null;
 /** Stops a running leak check (worker/forensic-jobs.ts) on shutdown. */
 let forensicStop: AbortController | null = null;
+/** A leak check is being claimed or run (housekeeping leaves `running` alone). */
+let forensicBusy = false;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => {
@@ -497,6 +499,10 @@ async function housekeeping(): Promise<void> {
     const closed = await purgeAlerts(sql, LOG_DAYS);
     const cache = await tidyCache(sql, storage, CACHE_BUDGET);
     const forensic = await purgeForensic(sql, storage);
+    // A check whose outcome couldn't be stored stays `running`; when this
+    // worker runs none, it goes back in the queue.
+    const requeued = forensicBusy ? 0 : await recoverForensicJobs(sql, 60);
+    if (requeued > 0) log("requeued stuck leak checks", { count: requeued });
     if (
       purged.logs ||
       purged.playbacks ||
@@ -578,6 +584,15 @@ async function notification(): Promise<void> {
  * mark"); true when one ran.
  */
 async function forensicRound(): Promise<boolean> {
+  forensicBusy = true;
+  try {
+    return await forensicCheck();
+  } finally {
+    forensicBusy = false;
+  }
+}
+
+async function forensicCheck(): Promise<boolean> {
   let job;
   try {
     job = await claimForensicJob(sql);
@@ -599,6 +614,8 @@ async function forensicRound(): Promise<boolean> {
     });
     log("leak check", { id: job.id, outcome });
   } catch (error) {
+    // Its outcome couldn't be stored (the database is away): it stays
+    // `running` until housekeeping puts it back once this one is idle.
     log("leak check failed", { id: job.id, error: (error as Error).message });
   } finally {
     forensicStop = null;

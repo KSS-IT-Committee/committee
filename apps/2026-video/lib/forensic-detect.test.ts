@@ -18,6 +18,8 @@ import {
   MATCH_P,
   measureFrame,
   type MeasureInput,
+  type PieceMeasure,
+  preferenceOver,
   signsCache,
   signTail,
   storedTimeOf,
@@ -28,11 +30,13 @@ import {
 } from "./forensic-detect";
 import {
   basisAt,
+  CODED_BITS,
   encodePayload,
   markKey,
   type MarkWindow,
   pieceChips,
   pieceSigns,
+  slotBit,
   SLOTS,
 } from "./forensic-mark";
 
@@ -330,5 +334,111 @@ describe("time alignment", () => {
     }
     expect(storedTimeOf(aligned!.windows, 10)).toBeCloseTo(44.7, 1);
     expect(storedTimeOf(aligned!.windows, 1000)).toBeNull();
+  });
+});
+
+/** Pieces whose measures are `gain` × the chips `coded` gives each slot. */
+function idealPieces(
+  coded: number[],
+  pieces: number,
+  gain: (j: number) => number = () => 1,
+): PieceMeasure[] {
+  return Array.from({ length: pieces }, (_, piece) => ({
+    piece,
+    y: pieceChips(signsOf(piece), coded, piece).map((c, j) => c * gain(j)),
+    weight: 1,
+    frames: 5,
+    leakFrom: piece * 4,
+    leakTo: piece * 4 + 3.6,
+  }));
+}
+
+describe("guards", () => {
+  it("doesn't name a viewer the leak can't tell from another", () => {
+    const a = encodePayload("AB12CD");
+    // B differs from A only in bits that pieces 0..2 don't carry.
+    const used = new Set<number>();
+    for (let piece = 0; piece < 3; piece++) {
+      for (let j = 0; j < SLOTS; j++) used.add(slotBit(piece, j));
+    }
+    const b = a.map((bit, i) => (used.has(i) ? bit : 1 - bit));
+    const pieces = idealPieces(a, 3);
+    const ofA = () => [a];
+    const ofB = () => [b];
+    const best = evidenceFor(pieces, signsOf, ofA);
+    expect(evidenceFor(pieces, signsOf, ofB).p).toBe(best.p);
+    expect(verdictOf(best, 4, null)).toBe("match");
+    const rival = preferenceOver(pieces, signsOf, ofA, ofB);
+    expect(rival).toBe(1);
+    expect(verdictOf(best, 4, null, rival)).toBe("possible");
+    // With pieces where they differ, A is clearly preferred.
+    const longer = idealPieces(a, 12);
+    expect(preferenceOver(longer, signsOf, ofA, ofB)).toBeLessThan(1e-6);
+  });
+
+  it("reports no footage length for a fit too weak to name", () => {
+    const a = encodePayload("AB12CD");
+    // 5 of 8 patterns as expected, 3 against: agreement 0.25.
+    const pieces = idealPieces(a, 40, (j) => (j < 5 ? 1 : -1));
+    const e = evidenceFor(pieces, signsOf, () => [a]);
+    expect(e.agreement).toBeCloseTo(0.25, 9);
+    expect(falseMatchBound(e.p, 2)).toBeLessThan(MATCH_P);
+    expect(verdictOf(e, 2, null)).toBe("possible");
+    expect(footageNeeded(pieces, signsOf, () => [a], 2)).toBeNull();
+  });
+
+  it("reads no code from pieces without evidence", () => {
+    const empty = Array.from({ length: 12 }, (_, piece) => ({
+      piece,
+      y: new Array(SLOTS).fill(0),
+      weight: 0,
+      frames: 1,
+      leakFrom: piece * 4,
+      leakTo: piece * 4,
+    }));
+    expect(blindDecode(empty, signsOf)).toEqual({
+      code: null,
+      agreement: 0,
+      bitsSeen: 0,
+    });
+    // 11 pieces: 88 bits, not enough.
+    const short = idealPieces(encodePayload("AB12CD"), 11);
+    const partial = blindDecode(short, signsOf);
+    expect(partial.code).toBeNull();
+    expect(partial.bitsSeen).toBe(88);
+    expect(
+      blindDecode(idealPieces(encodePayload("AB12CD"), 12), signsOf),
+    ).toMatchObject({
+      code: "AB12CD",
+      bitsSeen: CODED_BITS,
+    });
+  });
+
+  it("keeps a still stretch at its neighbour's shift without searching", () => {
+    let state = new Float32Array(FEATURES).map(() => random() * 100);
+    const whole = Array.from({ length: 1200 }, (_, i) => {
+      if (i % 30 === 0) state = state.map(() => random() * 255);
+      state = state.map((v) => v + (random() - 0.5) * 4);
+      return state.slice();
+    });
+    const original = toSignal(
+      whole.map((_, i) => i / 10),
+      whole,
+    );
+    // 30 s that move, then 90 s of one frozen frame.
+    const part = [
+      ...whole.slice(200, 500),
+      ...Array.from({ length: 900 }, () => whole[499].slice()),
+    ];
+    const leak = toSignal(
+      part.map((_, i) => i / 10),
+      part,
+    );
+    const started = Date.now();
+    const aligned = alignLeak(leak, original)!;
+    expect(Date.now() - started).toBeLessThan(2000);
+    for (const w of aligned.windows) {
+      expect(Math.abs(w.offset - 20)).toBeLessThan(0.06);
+    }
   });
 });

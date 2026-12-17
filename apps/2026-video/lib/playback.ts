@@ -517,6 +517,47 @@ function markKeyOf(master: Buffer): Buffer {
   return markKeyCache.key;
 }
 
+/**
+ * The invisible mark's filter for one piece (lib/forensic-mark.ts), or null
+ * (logged) when it can't be made: then the piece goes out without it.
+ * `timing` is the size's, when the caller already has it.
+ */
+async function markFor(
+  setup: { dir: string; master: Buffer },
+  video: PlayableVideo,
+  code: string,
+  quality: number,
+  piece: PlannedPiece,
+  timing: Timing | null,
+): Promise<string | null> {
+  try {
+    const rendition = video.renditions.find((r) => r.quality === quality);
+    if (!rendition) throw new Error("no such size");
+    const start = (timing ?? (await sizeTiming(setup, video, quality))).start;
+    return markFilter({
+      key: markKeyOf(setup.master),
+      mediaId: video.mediaId,
+      code,
+      windows: markWindows(
+        start,
+        rendition.segmentSeconds,
+        piece.from,
+        piece.to,
+      ),
+      width: rendition.width,
+      height: rendition.height,
+    });
+  } catch (error) {
+    console.error("invisible mark unavailable; piece made without it", {
+      video: video.id,
+      quality,
+      piece: piece.from,
+      error: (error as Error).message,
+    });
+    return null;
+  }
+}
+
 /** One stored piece, decrypted (in memory only). */
 async function storedPiece(
   setup: { dir: string; master: Buffer },
@@ -714,36 +755,15 @@ export async function watermarkedPiece(input: {
   const plain = parts.length === 1 ? parts[0] : Buffer.concat(parts);
   // A cut in stored time: a size's second 0 is its first piece's start
   // (the player shifts by it), so source second s is at timing.start + s.
-  // The invisible mark is placed on the same stored timeline.
   const cutting = piece.cutFrom !== null || piece.cutTo !== null;
-  const timing =
-    cutting || FORENSIC_MARK ? await sizeTiming(setup, video, quality) : null;
-  const rendition = video.renditions.find((r) => r.quality === quality);
-  const mark =
-    FORENSIC_MARK && timing && rendition
-      ? markFilter({
-          key: markKeyOf(setup.master),
-          mediaId: video.mediaId,
-          code: playback.code,
-          windows: markWindows(
-            timing.start,
-            rendition.segmentSeconds,
-            piece.from,
-            piece.to,
-          ),
-          width: rendition.width,
-          height: rendition.height,
-        })
-      : null;
-  let release: () => void;
-  try {
-    release = await encoders.acquire(ENCODER_WAIT_MS);
-  } catch {
-    throw new EncodersBusy();
-  }
-  let data: Buffer;
-  try {
-    data = await pipeThrough(
+  const timing = cutting ? await sizeTiming(setup, video, quality) : null;
+  // The invisible mark is placed on the same stored timeline. It is never
+  // worth failing a piece for: without it the piece is made as before.
+  let mark = FORENSIC_MARK
+    ? await markFor(setup, video, playback.code, quality, piece, timing)
+    : null;
+  const encode = () =>
+    pipeThrough(
       "nice",
       [
         "-n",
@@ -772,8 +792,42 @@ export async function watermarkedPiece(input: {
       plain,
       ENCODE_TIMEOUT_MS,
     );
+  let release: () => void;
+  try {
+    release = await encoders.acquire(ENCODER_WAIT_MS);
+  } catch {
+    throw new EncodersBusy();
+  }
+  let data: Buffer;
+  try {
+    try {
+      data = await encode();
+    } catch (error) {
+      // Failed with the mark (not for taking too long): try once without.
+      if (!mark || /timed out/.test((error as Error).message)) throw error;
+      console.error("piece encode with the invisible mark failed", {
+        video: video.id,
+        quality,
+        index,
+        error: (error as Error).message.slice(-300),
+      });
+      mark = null;
+      data = await encode();
+    }
   } finally {
     release();
+  }
+
+  // A piece that should carry the mark but doesn't is served, not cached:
+  // the next request tries again.
+  if (FORENSIC_MARK && !mark) {
+    return {
+      data,
+      cacheHit: false,
+      mode,
+      code: playback.code,
+      tookMs: Date.now() - started,
+    };
   }
 
   const file = cachePiecePath(
