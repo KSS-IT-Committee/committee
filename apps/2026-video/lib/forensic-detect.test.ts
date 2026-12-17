@@ -376,6 +376,33 @@ describe("guards", () => {
     expect(preferenceOver(longer, signsOf, ofA, ofB)).toBeLessThan(1e-6);
   });
 
+  it("counts footage only from where two look-alike viewers separate", () => {
+    const a = encodePayload("AB12CD");
+    const used = new Set<number>();
+    for (let piece = 0; piece < 3; piece++) {
+      for (let j = 0; j < SLOTS; j++) used.add(slotBit(piece, j));
+    }
+    // B agrees with A on every bit pieces 0..2 carry, differs on the rest.
+    const b = a.map((bit, i) => (used.has(i) ? bit : 1 - bit));
+    const pieces = idealPieces(a, 12);
+    const alone = footageNeeded(pieces, signsOf, () => [a], 2);
+    expect(alone).not.toBeNull();
+    expect(alone!).toBeLessThan(pieces[2].leakTo);
+    // Piece 3 is the first that tells them apart (8 differing patterns).
+    expect(footageNeeded(pieces, signsOf, () => [a], 2, [() => [b]])).toBe(
+      pieces[3].leakTo - pieces[0].leakFrom,
+    );
+    // Only the first 3 pieces: never separated, so no length.
+    expect(
+      footageNeeded(pieces.slice(0, 3), signsOf, () => [a], 2, [() => [b]]),
+    ).toBeNull();
+    // A rival that doesn't fit at all is no reason to wait.
+    const other = encodePayload("ZZ99QQ");
+    expect(footageNeeded(pieces, signsOf, () => [a], 2, [() => [other]])).toBe(
+      alone,
+    );
+  });
+
   it("reports no footage length for a fit too weak to name", () => {
     const a = encodePayload("AB12CD");
     // 5 of 8 patterns as expected, 3 against: agreement 0.25.

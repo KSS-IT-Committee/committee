@@ -19,8 +19,8 @@ import { clipPieces, type PlannedPiece, wholePieces } from "../lib/clip.ts";
 import {
   bestShift,
   blindDecode,
+  closestRival,
   HINT_P,
-  preferenceOver,
   SIGNAL_RATE,
   signsCache,
   verdictOf,
@@ -430,20 +430,16 @@ export async function analyzeLeak(options: {
   let rivalP = 0;
   let rival: string | null = null;
   if (bestViewer) {
-    const codedOf = new Map(viewerCandidates.map((c) => [c.key, c.codedOf]));
-    for (const other of viewerScores.slice(1)) {
-      if (other.falseMatch > HINT_P) continue;
-      const p = preferenceOver(
-        analysis.pieces,
-        signsOf,
-        codedOf.get(bestViewer.key)!,
-        codedOf.get(other.key)!,
-      );
-      if (p > rivalP) {
-        rivalP = p;
-        rival = other.key;
-      }
-    }
+    const others = viewerCandidates.filter((c) => c.key !== bestViewer.key);
+    const closest = closestRival(
+      analysis.pieces,
+      signsOf,
+      viewerCandidates.find((c) => c.key === bestViewer.key)!.codedOf,
+      others.map((c) => c.codedOf),
+      total,
+    );
+    rivalP = closest.p;
+    rival = closest.index === null ? null : others[closest.index].key;
   }
   const verdict = verdictOf(
     bestViewer,

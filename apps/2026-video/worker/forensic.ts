@@ -692,13 +692,15 @@ export function scoreCandidates(
     .map((c) => {
       const evidence = evidenceFor(pieces, signsOf, c.codedOf);
       const falseMatch = falseMatchBound(evidence.p, total);
+      // The others are its rivals, as in verdictOf.
+      const rivals = candidates.filter((o) => o !== c).map((o) => o.codedOf);
       return {
         key: c.key,
         ...evidence,
         falseMatch,
         footageSeconds:
           falseMatch <= HINT_P
-            ? footageNeeded(pieces, signsOf, c.codedOf, total)
+            ? footageNeeded(pieces, signsOf, c.codedOf, total, rivals)
             : null,
       };
     })

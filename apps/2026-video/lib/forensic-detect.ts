@@ -798,12 +798,16 @@ export function footageNeeded(
   signsOf: SignsOf,
   codedOf: (piece: number) => number[][],
   candidates: number,
+  rivals: ((piece: number) => number[][])[] = [],
 ): number | null {
   if (pieces.length === 0) return null;
   const from = pieces[0].leakFrom;
   for (let n = 1; n <= pieces.length; n++) {
-    const evidence = evidenceFor(pieces.slice(0, n), signsOf, codedOf);
-    if (isMatch(evidence, candidates)) {
+    const start = pieces.slice(0, n);
+    const evidence = evidenceFor(start, signsOf, codedOf);
+    if (!isMatch(evidence, candidates)) continue;
+    const rival = closestRival(start, signsOf, codedOf, rivals, candidates);
+    if (isNamed(evidence, candidates, rival.p)) {
       // To the end of the piece that tipped it, from the first one's start.
       return Math.max(0, pieces[n - 1].leakTo - from);
     }
@@ -832,6 +836,41 @@ export function isMatch(evidence: Evidence, candidates: number): boolean {
     falseMatchBound(evidence.p, candidates) <= MATCH_P &&
     evidence.agreement >= MATCH_AGREEMENT
   );
+}
+
+/**
+ * The rule for naming someone ("match"): isMatch, and the leak tells them
+ * from their closest plausible rival (`rivalP`, from closestRival, ≤
+ * HINT_P). verdictOf and footageNeeded both use it.
+ */
+export function isNamed(
+  evidence: Evidence,
+  candidates: number,
+  rivalP: number,
+): boolean {
+  return isMatch(evidence, candidates) && rivalP <= HINT_P;
+}
+
+/**
+ * Among `rivals` that also fit the leak (false-match bound ≤ HINT_P among
+ * `candidates`), the one the leak least clearly tells `codedOf` from:
+ * its preferenceOver (`p`) and index; p 0 and index null when none fits.
+ */
+export function closestRival(
+  pieces: PieceMeasure[],
+  signsOf: SignsOf,
+  codedOf: (piece: number) => number[][],
+  rivals: ((piece: number) => number[][])[],
+  candidates: number,
+): { p: number; index: number | null } {
+  let best: { p: number; index: number | null } = { p: 0, index: null };
+  rivals.forEach((rival, index) => {
+    const { p } = evidenceFor(pieces, signsOf, rival);
+    if (falseMatchBound(p, candidates) > HINT_P) return;
+    const preference = preferenceOver(pieces, signsOf, codedOf, rival);
+    if (preference > best.p) best = { p: preference, index };
+  });
+  return best;
 }
 
 /**
@@ -898,7 +937,7 @@ export function verdictOf(
   ) {
     return "other-code";
   }
-  return isMatch(best, candidates) && rivalP <= HINT_P ? "match" : "possible";
+  return isNamed(best, candidates, rivalP) ? "match" : "possible";
 }
 
 /**

@@ -495,14 +495,20 @@ async function housekeeping(): Promise<void> {
   if (tidying || stopping) return;
   tidying = true;
   try {
+    await tidyUp();
+    await requeueStuckChecks();
+  } finally {
+    tidying = false;
+  }
+}
+
+/** Retention, cache budget, old leak checks; a failure is logged. */
+async function tidyUp(): Promise<void> {
+  try {
     const purged = await purgeLogs(sql);
     const closed = await purgeAlerts(sql, LOG_DAYS);
     const cache = await tidyCache(sql, storage, CACHE_BUDGET);
     const forensic = await purgeForensic(sql, storage);
-    // A check whose outcome couldn't be stored stays `running`; when this
-    // worker runs none, it goes back in the queue.
-    const requeued = forensicBusy ? 0 : await recoverForensicJobs(sql, 60);
-    if (requeued > 0) log("requeued stuck leak checks", { count: requeued });
     if (
       purged.logs ||
       purged.playbacks ||
@@ -524,8 +530,23 @@ async function housekeeping(): Promise<void> {
     }
   } catch (error) {
     log("housekeeping failed", { error: (error as Error).message });
-  } finally {
-    tidying = false;
+  }
+}
+
+/**
+ * A check whose outcome couldn't be stored stays `running`; when this
+ * worker runs none, it goes back in the queue. Apart from tidyUp, so a
+ * file it can't delete doesn't keep a check stuck.
+ */
+async function requeueStuckChecks(): Promise<void> {
+  if (forensicBusy) return;
+  try {
+    const requeued = await recoverForensicJobs(sql, 60);
+    if (requeued > 0) log("requeued stuck leak checks", { count: requeued });
+  } catch (error) {
+    log("requeueing stuck leak checks failed", {
+      error: (error as Error).message,
+    });
   }
 }
 
