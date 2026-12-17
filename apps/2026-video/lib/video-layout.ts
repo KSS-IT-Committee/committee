@@ -13,6 +13,8 @@
  *                                 a piece watermarked for one viewer (fMP4),
  *                                 encrypted; <viewer> is a keyed hash of the
  *                                 username, never the username itself
+ *   forensic/<id>.part            a leaked copy sent to be checked for the
+ *                                 invisible mark; deleted once analysed
  *
  * Every path is built from a video id checked to be a UUID and then checked to
  * stay inside its folder, so no input can point outside the storage dir.
@@ -64,6 +66,16 @@ export function cacheRoot(dir: string): string {
 
 export function workRoot(dir: string): string {
   return path.join(dir, "work");
+}
+
+export function forensicDir(dir: string): string {
+  return path.join(dir, "forensic");
+}
+
+/** A leaked copy sent for checking (forensic_jobs). */
+export function forensicPath(dir: string, id: string): string {
+  checkId(id);
+  return inside(forensicDir(dir), `${id}.part`);
 }
 
 /** A video's upload file. */

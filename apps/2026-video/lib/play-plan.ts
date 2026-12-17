@@ -1,7 +1,8 @@
 /**
  * Pure playback arithmetic shared by the server and the browser player (no
  * Node or DOM APIs here): where each ~4 s piece starts, which piece holds a
- * moment, the per-playback rate limit and the encoder slots.
+ * moment, the per-playback rate limit and the encoder slots. Only erasable
+ * TypeScript, so the worker can import it with Node's type stripping.
  */
 
 /** Sizes in the order the picker shows them; 720p is the default. */
@@ -53,11 +54,13 @@ export function pieceAt(starts: number[], t: number): number {
  */
 export class WindowLimiter {
   private readonly hits = new Map<string, number[]>();
+  private readonly limit: number;
+  private readonly windowMs: number;
 
-  constructor(
-    private readonly limit: number,
-    private readonly windowMs: number,
-  ) {}
+  constructor(limit: number, windowMs: number) {
+    this.limit = limit;
+    this.windowMs = windowMs;
+  }
 
   /** Count one request for `key`; false when it is over the limit. */
   take(key: string, now: number): boolean {
@@ -92,7 +95,11 @@ export class Slots {
     timer: ReturnType<typeof setTimeout>;
   }[] = [];
 
-  constructor(private readonly size: number) {}
+  private readonly size: number;
+
+  constructor(size: number) {
+    this.size = size;
+  }
 
   get active(): number {
     return this.busy;

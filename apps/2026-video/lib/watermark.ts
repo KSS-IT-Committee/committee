@@ -138,6 +138,11 @@ export function pieceEncodeArgs(options: {
   seeds: WatermarkSeeds;
   fontFile: string;
   cut?: PieceCut | null;
+  /**
+   * The invisible mark's filters (lib/forensic-mark.ts markFilter), applied
+   * after the cut and before the visible text, so the text stays crisp.
+   */
+  mark?: string | null;
 }): string[] {
   const { preset, crf } = ENCODER[options.mode];
   const threads = String(encoderThreads(options.height));
@@ -182,7 +187,11 @@ export function pieceEncodeArgs(options: {
     "-filter_threads",
     "1",
     "-vf",
-    cut ? `trim=${cutRange(cut)},${watermark}` : watermark,
+    [
+      ...(cut ? [`trim=${cutRange(cut)}`] : []),
+      ...(options.mark ? [options.mark] : []),
+      watermark,
+    ].join(","),
     "-c:v",
     "libx264",
     "-threads",

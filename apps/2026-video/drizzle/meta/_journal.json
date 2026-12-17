@@ -43,6 +43,13 @@
       "when": 1797452947649,
       "tag": "0005_blocks",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797476129970,
+      "tag": "0006_forensic",
+      "breakpoints": true
     }
   ]
 }

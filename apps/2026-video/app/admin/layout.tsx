@@ -31,6 +31,9 @@ export default async function AdminLayout({
         <Link href="/admin/uploaders" className="underline">
           アップローダー
         </Link>
+        <Link href="/admin/forensic" className="underline">
+          流出の確認
+        </Link>
         <Link href="/admin/warnings" className="underline">
           警告
           {open > 0 && (

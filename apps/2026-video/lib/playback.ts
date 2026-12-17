@@ -18,6 +18,7 @@ import { pieceFetches, playbackSessions, videos } from "@/db/schema";
 import { activeBlock } from "@/lib/blocks";
 import { clipPieces, type PlannedPiece, wholePieces } from "@/lib/clip";
 import { pipeThrough } from "@/lib/ffmpeg";
+import { markFilter, markKey, markWindows } from "@/lib/forensic-mark";
 import { pieceStarts, Slots } from "@/lib/play-plan";
 import {
   cacheAad,
@@ -83,6 +84,12 @@ export function playbackSetup(): PlaybackSetup {
 
 const FONT_FILE =
   process.env.VIDEO_FONT_FILE ?? "/usr/share/fonts/dejavu/DejaVuSans.ttf";
+
+/**
+ * The invisible mark (lib/forensic-mark.ts) goes into every newly encoded
+ * piece unless VIDEO_FORENSIC_MARK is `off` (an escape hatch, not a mode).
+ */
+const FORENSIC_MARK = process.env.VIDEO_FORENSIC_MARK !== "off";
 
 /** Watermark encoders at once in this container (docs/design.md). */
 const ENCODERS = 3;
@@ -501,6 +508,15 @@ function dataKeyOf(master: Buffer, video: PlayableVideo): Buffer {
   return key;
 }
 
+let markKeyCache: { master: Buffer; key: Buffer } | null = null;
+
+function markKeyOf(master: Buffer): Buffer {
+  if (markKeyCache?.master !== master) {
+    markKeyCache = { master, key: markKey(master) };
+  }
+  return markKeyCache.key;
+}
+
 /** One stored piece, decrypted (in memory only). */
 async function storedPiece(
   setup: { dir: string; master: Buffer },
@@ -698,8 +714,27 @@ export async function watermarkedPiece(input: {
   const plain = parts.length === 1 ? parts[0] : Buffer.concat(parts);
   // A cut in stored time: a size's second 0 is its first piece's start
   // (the player shifts by it), so source second s is at timing.start + s.
+  // The invisible mark is placed on the same stored timeline.
   const cutting = piece.cutFrom !== null || piece.cutTo !== null;
-  const timing = cutting ? await sizeTiming(setup, video, quality) : null;
+  const timing =
+    cutting || FORENSIC_MARK ? await sizeTiming(setup, video, quality) : null;
+  const rendition = video.renditions.find((r) => r.quality === quality);
+  const mark =
+    FORENSIC_MARK && timing && rendition
+      ? markFilter({
+          key: markKeyOf(setup.master),
+          mediaId: video.mediaId,
+          code: playback.code,
+          windows: markWindows(
+            timing.start,
+            rendition.segmentSeconds,
+            piece.from,
+            piece.to,
+          ),
+          width: rendition.width,
+          height: rendition.height,
+        })
+      : null;
   let release: () => void;
   try {
     release = await encoders.acquire(ENCODER_WAIT_MS);
@@ -720,14 +755,18 @@ export async function watermarkedPiece(input: {
           text: watermarkText(playback.username, playback.code),
           seeds: watermarkSeeds(setup.master, playback.id),
           fontFile: FONT_FILE,
-          cut: timing
-            ? {
-                from:
-                  piece.cutFrom === null ? null : timing.start + piece.cutFrom,
-                to: piece.cutTo === null ? null : timing.start + piece.cutTo,
-                hasAudio: timing.hasAudio,
-              }
-            : null,
+          mark,
+          cut:
+            timing && cutting
+              ? {
+                  from:
+                    piece.cutFrom === null
+                      ? null
+                      : timing.start + piece.cutFrom,
+                  to: piece.cutTo === null ? null : timing.start + piece.cutTo,
+                  hasAudio: timing.hasAudio,
+                }
+              : null,
         }),
       ],
       plain,

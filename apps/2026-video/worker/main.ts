@@ -49,6 +49,12 @@ import {
 } from "../lib/video-layout.ts";
 import { purgeAlerts, runDetection, sendNotifications } from "./alerts.ts";
 import {
+  claimForensicJob,
+  purgeForensic,
+  recoverForensicJobs,
+  runForensicJob,
+} from "./forensic-jobs.ts";
+import {
   DEFAULT_CACHE_BYTES,
   LOG_DAYS,
   purgeLogs,
@@ -138,6 +144,8 @@ const sql = postgres(env("VIDEO_DATABASE_URL"), { max: 2 });
 let stopping = false;
 let current: { id: string; child: ChildProcess | null } | null = null;
 let wake: (() => void) | null = null;
+/** Stops a running leak check (worker/forensic-jobs.ts) on shutdown. */
+let forensicStop: AbortController | null = null;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => {
@@ -452,6 +460,8 @@ async function recover(): Promise<void> {
     where status = 'converting'
     returning id`;
   if (back.length > 0) log("requeued interrupted", { count: back.length });
+  const checks = await recoverForensicJobs(sql);
+  if (checks > 0) log("requeued interrupted leak checks", { count: checks });
   await rm(workRoot(storage), { recursive: true, force: true });
   await mkdir(workRoot(storage), { recursive: true, mode: 0o700 });
   await mkdir(videosDir(storage), { recursive: true, mode: 0o700 });
@@ -470,6 +480,7 @@ function shutdown(signal: string): void {
   stopping = true;
   log("stopping", { signal });
   current?.child?.kill("SIGKILL");
+  forensicStop?.abort();
   wake?.();
 }
 
@@ -485,19 +496,24 @@ async function housekeeping(): Promise<void> {
     const purged = await purgeLogs(sql);
     const closed = await purgeAlerts(sql, LOG_DAYS);
     const cache = await tidyCache(sql, storage, CACHE_BUDGET);
+    const forensic = await purgeForensic(sql, storage);
     if (
       purged.logs ||
       purged.playbacks ||
       closed.alerts ||
       closed.blocks ||
       cache.evicted ||
-      cache.dropped
+      cache.dropped ||
+      forensic.jobs ||
+      forensic.files
     ) {
       log("housekeeping", {
         ...purged,
         closedAlerts: closed.alerts,
         liftedBlocks: closed.blocks,
         ...cache,
+        forensicJobs: forensic.jobs,
+        forensicFiles: forensic.files,
       });
     }
   } catch (error) {
@@ -557,6 +573,39 @@ async function notification(): Promise<void> {
   }
 }
 
+/**
+ * Run the oldest queued leak check, if any (docs/design.md, "Invisible
+ * mark"); true when one ran.
+ */
+async function forensicRound(): Promise<boolean> {
+  let job;
+  try {
+    job = await claimForensicJob(sql);
+  } catch (error) {
+    log("database error", { error: (error as Error).message });
+    return false;
+  }
+  if (!job) return false;
+  log("checking leak", { id: job.id });
+  forensicStop = new AbortController();
+  if (stopping) forensicStop.abort();
+  try {
+    const outcome = await runForensicJob({
+      sql,
+      storage,
+      master,
+      job,
+      signal: forensicStop.signal,
+    });
+    log("leak check", { id: job.id, outcome });
+  } catch (error) {
+    log("leak check failed", { id: job.id, error: (error as Error).message });
+  } finally {
+    forensicStop = null;
+  }
+  return true;
+}
+
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
@@ -575,8 +624,13 @@ async function main(): Promise<void> {
     } catch (error) {
       log("database error", { error: (error as Error).message });
     }
-    if (job) await handle(job);
-    else await sleep(POLL_MS);
+    if (job) {
+      await handle(job);
+      continue;
+    }
+    // Leak checks only between conversions: one at a time, at low priority.
+    if (await forensicRound()) continue;
+    await sleep(POLL_MS);
   }
   clearInterval(tidyTimer);
   clearInterval(detectTimer);

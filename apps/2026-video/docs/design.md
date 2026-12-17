@@ -59,6 +59,11 @@ can be POSTed directly.
   `/admin/warnings/<id>` shows one (the Discord message links there). See
   "Warnings and blocks". A blocked viewer is marked ブロック中 wherever the
   playback records list them.
+- `/admin/forensic` (流出の確認): send a leaked copy (≤ 4 GiB) and, optionally,
+  which video it is; the worker finds whose playback it came from (see
+  "Invisible mark"). Lists the last 30 days' checks; `/admin/forensic/<id>`
+  shows one: the verdict, the video and time range, the viewers and
+  playbacks scored with their confidence, linking to `/admin/playbacks/<id>`.
 
 Usernames are checked against `appdata.users` before they are stored (there
 is no foreign key across the two databases). `created_by` records which
@@ -148,6 +153,8 @@ work/<id>/<quality>/          worker scratch: PLAINTEXT pieces, deleted as they
 videos/.<id>.partial/         encrypted output being written (wiped on start)
 videos/<id>/<quality>/NNNNN.seg   the video: one encrypted piece per ~4 s
 cache/<id>/<viewer>/<q>-<n>-<mode>.c   a viewer's watermarked piece, encrypted
+forensic/<id>.part            a leaked copy sent for checking; deleted once
+                              checked (or after a day if never finished)
 ```
 
 `<quality>` is the picture's shorter side (480 / 720 / 1080). Everything is
@@ -158,8 +165,10 @@ owned by uid 1001 (app and worker), directories 0700, files 0600.
 A long-running Node process in its own container (`Dockerfile.worker`: Node
 24 + Alpine's ffmpeg, uid 1001, under `tini`). It runs the TypeScript as is
 with Node's type stripping, so there is no build step: the worker and the
-code it shares with the app (`lib/video-layout.ts`, `lib/video-crypto.ts`)
-use only Node built-ins and relative `.ts` imports, no `@/` alias or
+code it shares with the app (`lib/video-layout.ts`, `lib/video-crypto.ts`,
+`lib/forensic-*.ts`, `lib/play-plan.ts`, `lib/clip.ts`, `lib/play-token.ts`,
+`lib/format.ts`; each listed in `Dockerfile.worker`) use only erasable
+TypeScript, Node built-ins and relative `.ts` imports, no `@/` alias or
 `server-only`. Env: `VIDEO_DATABASE_URL`, `VIDEO_STORAGE_DIR` (default
 `/app/files`), `VIDEO_MASTER_KEY`, and optionally `VIDEO_WORKER_THREADS`
 (default 2; set it to the container's CPU limit), `VIDEO_CACHE_BYTES`,
@@ -416,6 +425,10 @@ traceable. Everything else slows casual copying down or makes it visible.
 - **Watermark:** burned into the video for each viewer (login ID + short
   session code, small, ~30% opacity), jumping to random positions every few
   seconds so cropping or masking one area does not remove it.
+- **Invisible mark:** the same session code, hidden in slow brightness
+  changes across the whole picture, survives covering the text, cropping,
+  re-encoding and (often) filming the screen; `/admin/forensic` reads it.
+  See "Invisible mark".
 - **Encoding on demand:** chunks of a few seconds are watermarked only when a
   viewer requests them, then **cached per viewer and video**.
 - **Encryption at rest:** converted videos and the per-viewer cache are both
@@ -549,6 +562,148 @@ them; handled ones (lifted blocks, acknowledged alerts) are deleted 30 days
 after handling, with the logs (`worker/housekeeping` round). An alert keeps
 the playback ids and codes it was raised on; the playbacks themselves go
 after 30 days like all logs, and the page then says so.
+
+## Invisible mark (forensic watermark)
+
+The visible text can be covered, blurred or cropped away. Every per-viewer
+piece therefore also carries the playback's code as an invisible pattern of
+slow brightness changes over the whole picture, and `/admin/forensic` (or
+the worker's command line) reads it back from a leaked copy. Code:
+`lib/forensic-mark.ts` (payload and ffmpeg filter), `lib/forensic-detect.ts`
+(the detector, pure and unit-tested), `worker/forensic.ts` (decoding with
+ffmpeg), `worker/forensic-jobs.ts` (candidates, queue), `worker/forensic-cli.ts`.
+
+**What is embedded.** The 6-character code (30 bits) + CRC-12 (poly 0x80F)
+
+- 6 zero tail bits, convolutionally coded (rate 1/2, K = 7, generators
+  171/133 octal) into 96 bits. Each ~4 s stored piece carries 8 of them, one
+  per smooth pattern cos(πu·x)·cos(πv·y) for (u, v) = (1,0) (0,1) (1,1) (2,0)
+  (0,2) (2,1) (1,2) (2,2): pattern j of stored piece n carries coded bit
+  37·(8n + j) mod 96, so any 12 consecutive pieces (48 s) hold all 96. Each
+  pattern's sign is also flipped by a secret bit, HMAC(deriveKey(master,
+  "forensic-mark"), video, piece): without the master key nobody can tell what
+  a piece carries, and an unmarked copy looks like random signs to the
+  detector. Bits follow the stored piece index, not the viewer's: a clip's
+  pieces carry the same bits as the source's, and a cached piece (made for an
+  earlier playback of the same viewer) carries that playback's code, which
+  `piece_fetches.watermark_code` records.
+
+**How.** Inside the per-viewer encode (`pieceEncodeArgs`' `mark`), after a
+clip's cut and before the visible text, so the text isn't marked and the
+filter's clock is the stored one (`-copyts`):
+
+```
+split → copy shrunk to 32×18 (area: each cell's mean luma), 16-bit
+      → geq: Σ ±amp·pattern_j × fade(T) × lumaWeight(cell)
+      → bilinear up to the frame size, dithered to 8 bits
+      → added to the luma (blend grainmerge); chroma untouched
+```
+
+- Amplitude: the sum is scaled so its strongest point is **3 luma levels**
+  (each pattern ~0.5–0.9 levels).
+- `lumaWeight`: half strength on black, full from level 64, fading to 0
+  above 235 (no clipping in highlights).
+- Fade: a raised cosine over **1 s** at each end of the piece, 0 at the
+  boundaries, so pieces of different codes (cache) join without a jump and
+  nothing flickers.
+- Measured visibility (720p, mark alone before x264, 4 pieces incl. the
+  dark scene): max |Δ| 2–4 levels, mean |Δ| 0.51–0.62, PSNR 48.7–50.6 dB,
+  ~50% of pixels unchanged. The dither turns the 1-level steps that 8-bit
+  rounding drew as contours in dark flat areas into fine noise; at 8×
+  contrast the dark scene shows a level offset, no bands or rings.
+- After the viewer's x264 (CRF 23) about 0.8 levels per pattern survive
+  at full strength (0.55 in the dark scene).
+- Cost: +9–15% wall time per piece (480p 669 → 769 ms, 720p 1436 → 1566 ms,
+  1080p 1255 → 1368 ms per 4 s piece, this dev machine, quiet run; a busy
+  rerun gave +13%). Only the 32×18 grid is computed per pixel.
+- `VIDEO_FORENSIC_MARK=off` (app env) leaves it out of newly made pieces.
+
+**Detecting.** The worker (or the CLI) decodes the leak twice with ffmpeg
+(64×36 at 10 Hz for timing, 256 wide at 5 Hz for measuring; only the first
+**15 minutes**) and each candidate video's smallest stored size, decrypted
+in memory:
+
+1. _Which video and where:_ 4×4 block means of the central 70% of each tiny
+   frame, detrended (minus a 2 s running mean), cross-correlated (FFT)
+   against every ready video; the best must stand out (robust z ≥ 8). Then
+   10 s windows are placed ±3 s around their neighbour (sub-frame by a
+   parabola); a still window keeps its neighbour's shift; a badly fitting
+   one is searched in the whole video (cut-together leaks).
+2. _Where the picture is in the frame:_ a homography (8 parameters), from a
+   coarse grid of sizes (1, 1.12, 0.9 … 0.6) and shifts (±8%), refined by
+   Levenberg–Marquardt on 16 pairs of 25-frame averages at blur 4 → 2 → 1.
+   Handles crops, letterboxing, a filmed screen's keystone.
+3. _Per frame:_ the leak warped onto the original's 128-wide grid is fitted
+   as a cubic of the original's brightness (gamma, exposure, contrast) plus
+   the 8 patterns weighted like the embedder; points off by > 3σ (text,
+   boxes, logos drawn over) are dropped and the frame is dropped if the fit
+   explains < 50%. A filmed screen's vignetting is a gain per point,
+   estimated over all frames when the leak spans ≥ 8 pieces.
+4. _Per piece:_ the fade-weighted sum of each pattern's strength.
+5. _Candidates:_ every playback of that video or its clips in the viewing
+   log, and every viewer with the codes their pieces were actually served
+   (several, when cached pieces were older). Score S = Σ chip × strength;
+   the chance that random signs reach S is computed exactly (≤ 128 terms,
+   else Hoeffding) and multiplied by the number of candidates
+   (false-match bound). **Match**: ≤ 10⁻⁴ and ≥ 50% of the patterns agree;
+   **possible**: ≤ 10⁻²; **other code**: the code decoded without candidates
+   (soft Viterbi + CRC, needs 12 pieces) fits far better than any candidate.
+   "Footage needed" is the shortest start of the leak that reached a match.
+
+**Measured** (end to end: real worker image converting an 80 s 1080p test
+video with a dark scene; three viewers through the real piece endpoint, one
+replaying from cache, one at 480p, one a 42 s clip; leaks joined from the
+pieces; 7 candidates; CLI in the worker image):
+
+| Leak                                                          | Result                                                             | False-match bound     | Footage needed |
+| ------------------------------------------------------------- | ------------------------------------------------------------------ | --------------------- | -------------- |
+| alice (cached pieces of her 1st play)                         | match alice                                                        | 9 × 10⁻²⁴             | 12 s           |
+| bob at 480p / carol's clip                                    | match                                                              | 2 × 10⁻²⁷ / 10⁻²⁴     | 12 s / 11 s    |
+| alice → 480p CRF 30 (re-upload)                               | match                                                              | 4 × 10⁻²⁴             | 12 s           |
+| alice → 360p / crop 10% / 30 fps                              | match                                                              | 10⁻²⁰ – 10⁻²¹         | 12 s           |
+| alice → black box over the text                               | match                                                              | 9 × 10⁻²²             | 12 s           |
+| 28 s excerpt cut mid-piece / 15 s                             | match                                                              | 2 × 10⁻¹¹ / 3 × 10⁻¹⁰ | 13 s / 9 s     |
+| 8 s excerpt                                                   | possible alice                                                     | 7 × 10⁻³              | –              |
+| filmed (keystone, blur, vignette, noise, gamma drift, 30 fps) | match bob; possible alice (×2 noise seeds); none for the 42 s clip | 3 × 10⁻⁸ / 4 × 10⁻⁴   | 24 s           |
+| filmed, heavy (smaller, blurrier, 480p)                       | none                                                               | –                     | –              |
+| unmarked copy                                                 | none                                                               | 1                     | –              |
+| bob's copy, scored against alice                              | not alice                                                          | 1                     | –              |
+
+The code decoded without candidates matched on every full-length
+screen-recorded leak. A check takes ~30 s for this 80 s leak (2 threads,
+`nice 15`), plus ~2 s per other ready video when the video isn't given.
+
+**Limits.**
+
+- Viewing logs are kept 30 days; after that nobody is a candidate (the code
+  read without candidates is still shown, but no longer maps to anyone).
+- Short leaks: ~10–15 s of a screen recording is enough; 8 s only gives
+  "possible"; under ~2 pieces nothing.
+- Filming a screen works only sometimes (measured above); heavy filming
+  (small, blurry, dim) fails.
+- Collusion: averaging the copies of two viewers halves each one's mark;
+  splicing their pieces gives each about half the evidence. Several
+  colluders with long footage can still be named, but less surely.
+- Codes aren't orthogonal: an unrelated code shares ≥ 64 of 96 coded bits
+  with about 1 in 600 others and fits partly. If the leaker's own playback
+  is missing (log purged) such a code can look "possible"; "match" needs
+  ≥ 50% agreement (true matches measured 0.67–1.0, such codes ~0.35).
+- Pieces made before this feature (already in the cache) carry no mark.
+
+**Checks** (`forensic_jobs`, migration 0006): an uploader sends the file in
+8 MiB pieces to `/api/forensic/<id>` (like uploads; ≤ 4 GiB, at most 5
+checks open at once, refused when the disk would keep < 40 GB free). The
+worker takes the oldest queued check only when no video is waiting for
+conversion, deletes the file when done (or failed), requeues it on
+shutdown. Rows are deleted after 30 days, unfinished uploads after a day,
+stray files in `forensic/` after an hour. Command line, in the worker
+container (same env; reads the database only):
+
+```bash
+docker cp leak.mp4 <worker>:/tmp/leak.mp4
+docker exec <worker> node worker/forensic-cli.ts /tmp/leak.mp4 [--video <id>] [--json]
+docker exec <worker> rm /tmp/leak.mp4
+```
 
 ## Encoding (measured on the production VPS, 4 vCPU / 3.8 GiB)
 

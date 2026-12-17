@@ -28,10 +28,17 @@ COPY --from=deps /repo/node_modules/postgres ./node_modules/postgres
 RUN echo '{"type":"module","private":true}' > package.json && \
     mkdir -p /app/files && chown worker:nodejs /app/files
 COPY apps/2026-video/lib/video-crypto.ts apps/2026-video/lib/video-layout.ts \
-     apps/2026-video/lib/alert-rules.ts ./lib/
+     apps/2026-video/lib/alert-rules.ts apps/2026-video/lib/clip.ts \
+     apps/2026-video/lib/play-plan.ts apps/2026-video/lib/play-token.ts \
+     apps/2026-video/lib/forensic-mark.ts \
+     apps/2026-video/lib/forensic-detect.ts \
+     apps/2026-video/lib/forensic-result.ts apps/2026-video/lib/format.ts \
+     ./lib/
 COPY apps/2026-video/worker/main.ts apps/2026-video/worker/plan.ts \
      apps/2026-video/worker/housekeeping.ts apps/2026-video/worker/alerts.ts \
-     apps/2026-video/worker/detect.ts apps/2026-video/worker/notify.ts ./worker/
+     apps/2026-video/worker/detect.ts apps/2026-video/worker/notify.ts \
+     apps/2026-video/worker/forensic.ts apps/2026-video/worker/forensic-jobs.ts \
+     apps/2026-video/worker/forensic-cli.ts ./worker/
 USER worker
 # tini forwards SIGTERM to Node (which stops ffmpeg and requeues the video)
 # and reaps any stray children.

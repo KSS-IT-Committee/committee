@@ -5,8 +5,9 @@ import { and, eq } from "drizzle-orm";
 import { videos } from "@/db/schema";
 import { getViewer } from "@/lib/access";
 import { isUuid } from "@/lib/admin-data";
+import { readChunk, writeAll } from "@/lib/chunk-body";
 import { storageState, uploadPath } from "@/lib/storage";
-import { chunkProblem, UPLOAD_CHUNK_BYTES } from "@/lib/upload-rules";
+import { chunkProblem } from "@/lib/upload-rules";
 import { videoDb } from "@/lib/video-db";
 
 /*
@@ -65,36 +66,6 @@ export async function GET(_request: Request, { params }: Context) {
   });
 }
 
-/**
- * The request body, or null when it is longer than one chunk. Reads at most
- * one chunk plus a byte, whatever Content-Length claims.
- */
-async function readChunk(request: Request): Promise<Uint8Array | null> {
-  const declared = Number(request.headers.get("content-length"));
-  if (declared > UPLOAD_CHUNK_BYTES) return null;
-  if (!request.body) return new Uint8Array();
-  const reader = request.body.getReader();
-  const parts: Uint8Array[] = [];
-  let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > UPLOAD_CHUNK_BYTES) {
-      await reader.cancel();
-      return null;
-    }
-    parts.push(value);
-  }
-  const chunk = new Uint8Array(length);
-  let at = 0;
-  for (const part of parts) {
-    chunk.set(part, at);
-    at += part.byteLength;
-  }
-  return chunk;
-}
-
 export async function PUT(request: Request, { params }: Context) {
   // Only the page itself may send pieces. Browsers always send this header;
   // a cross-site PUT would also need CORS, which this app never grants.
@@ -142,19 +113,7 @@ export async function PUT(request: Request, { params }: Context) {
     return json({ error: "storage unavailable" }, 503);
   }
   try {
-    // write() may write less than asked (e.g. the disk filled up); keep going
-    // until the whole piece is on disk, and only then count it.
-    let written = 0;
-    while (written < chunk.byteLength) {
-      const { bytesWritten } = await file.write(
-        chunk,
-        written,
-        chunk.byteLength - written,
-        offset + written,
-      );
-      if (bytesWritten <= 0) throw new Error("write made no progress");
-      written += bytesWritten;
-    }
+    await writeAll(file, chunk, offset);
   } catch {
     // receivedBytes is unchanged, so the browser retries this piece.
     return json({ error: "write failed" }, 503);

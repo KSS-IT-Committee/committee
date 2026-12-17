@@ -110,7 +110,7 @@ export function cacheAad(
 }
 
 // Crockford's base32 without I, L, O and U: easy to read off a screenshot.
-const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export const CODE_LENGTH = 6;
 
 export function newPlaybackCode(): string {

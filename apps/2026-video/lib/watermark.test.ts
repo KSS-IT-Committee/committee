@@ -125,6 +125,32 @@ describe("pieceEncodeArgs", () => {
     expect(() => cut(Number.NaN, null)).toThrow();
   });
 
+  it("puts the invisible mark after the cut and before the text", () => {
+    const mark =
+      "split[fm_a][fm_b];[fm_b]null[fm_p];[fm_a][fm_p]blend=all_mode=grainmerge";
+    const list = pieceEncodeArgs({
+      mode: "normal",
+      height: 720,
+      text: "4D11 X",
+      seeds,
+      fontFile: font,
+      mark,
+      cut: { from: 8.5, to: null, hasAudio: true },
+    });
+    expect(after(list, "-vf")).toMatch(
+      /^trim=start=8\.499000,split\[fm_a\]\[fm_b\];.*grainmerge,drawtext=/,
+    );
+    const plain = pieceEncodeArgs({
+      mode: "normal",
+      height: 720,
+      text: "4D11 X",
+      seeds,
+      fontFile: font,
+      mark: null,
+    });
+    expect(after(plain, "-vf")).toMatch(/^drawtext=/);
+  });
+
   it("names the codecs MSE is asked for", () => {
     expect(pieceMimeType(true)).toBe(
       'video/mp4; codecs="avc1.64002a,mp4a.40.2"',
