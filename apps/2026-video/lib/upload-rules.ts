@@ -17,6 +17,14 @@ export const PENDING_UPLOAD_BUDGET_BYTES = 15 * GIB;
 /** Uploads are refused when the disk would have less than this free. */
 export const MIN_FREE_DISK_BYTES = 40 * GIB;
 
+/**
+ * Serialises every start that reserves disk room: video uploads
+ * (app/admin/videos/actions.ts) and leak checks (app/admin/forensic/
+ * actions.ts) take the same lock, so neither can claim room the other has
+ * just promised. Any constant works; it only has to be the same everywhere.
+ */
+export const UPLOAD_START_LOCK = 6_062_026;
+
 /** An upload nobody touched for this long is abandoned and removed. */
 export const ABANDONED_UPLOAD_MS = 24 * 60 * 60 * 1000;
 

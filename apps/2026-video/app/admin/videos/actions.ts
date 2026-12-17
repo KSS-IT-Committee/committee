@@ -37,6 +37,7 @@ import {
   parseTitle,
   parseUploadSize,
   UPLOAD_CHUNK_BYTES,
+  UPLOAD_START_LOCK,
   uploadRefusal,
 } from "@/lib/upload-rules";
 import { videoDb, type VideoExecutor } from "@/lib/video-db";
@@ -47,11 +48,6 @@ import { videoDb, type VideoExecutor } from "@/lib/video-db";
  */
 
 const NOT_ALLOWED = "この操作にはアップローダーの権限が必要です";
-
-// Serialises upload starts, so two at once can't both fit into the same
-// remaining quota / pending budget / disk space. Any constant works; it only
-// has to be the same everywhere it is taken.
-const UPLOAD_START_LOCK = 6_062_026;
 
 async function uploaderOrNull(): Promise<Viewer | null> {
   const viewer = await getViewer();

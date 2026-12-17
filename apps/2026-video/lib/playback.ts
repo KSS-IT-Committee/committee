@@ -18,6 +18,7 @@ import { pieceFetches, playbackSessions, videos } from "@/db/schema";
 import { activeBlock } from "@/lib/blocks";
 import { clipPieces, type PlannedPiece, wholePieces } from "@/lib/clip";
 import { pipeThrough } from "@/lib/ffmpeg";
+import { markFilter, markKey, markWindows } from "@/lib/forensic-mark";
 import { pieceStarts, Slots } from "@/lib/play-plan";
 import {
   cacheAad,
@@ -83,6 +84,12 @@ export function playbackSetup(): PlaybackSetup {
 
 const FONT_FILE =
   process.env.VIDEO_FONT_FILE ?? "/usr/share/fonts/dejavu/DejaVuSans.ttf";
+
+/**
+ * The invisible mark (lib/forensic-mark.ts) goes into every newly encoded
+ * piece unless VIDEO_FORENSIC_MARK is `off` (an escape hatch, not a mode).
+ */
+const FORENSIC_MARK = process.env.VIDEO_FORENSIC_MARK !== "off";
 
 /** Watermark encoders at once in this container (docs/design.md). */
 const ENCODERS = 3;
@@ -501,6 +508,56 @@ function dataKeyOf(master: Buffer, video: PlayableVideo): Buffer {
   return key;
 }
 
+let markKeyCache: { master: Buffer; key: Buffer } | null = null;
+
+function markKeyOf(master: Buffer): Buffer {
+  if (markKeyCache?.master !== master) {
+    markKeyCache = { master, key: markKey(master) };
+  }
+  return markKeyCache.key;
+}
+
+/**
+ * The invisible mark's filter for one piece (lib/forensic-mark.ts), or null
+ * (logged) when it can't be made: then the piece goes out without it.
+ * `timing` is the size's, when the caller already has it.
+ */
+async function markFor(
+  setup: { dir: string; master: Buffer },
+  video: PlayableVideo,
+  code: string,
+  quality: number,
+  piece: PlannedPiece,
+  timing: Timing | null,
+): Promise<string | null> {
+  try {
+    const rendition = video.renditions.find((r) => r.quality === quality);
+    if (!rendition) throw new Error("no such size");
+    const start = (timing ?? (await sizeTiming(setup, video, quality))).start;
+    return markFilter({
+      key: markKeyOf(setup.master),
+      mediaId: video.mediaId,
+      code,
+      windows: markWindows(
+        start,
+        rendition.segmentSeconds,
+        piece.from,
+        piece.to,
+      ),
+      width: rendition.width,
+      height: rendition.height,
+    });
+  } catch (error) {
+    console.error("invisible mark unavailable; piece made without it", {
+      video: video.id,
+      quality,
+      piece: piece.from,
+      error: (error as Error).message,
+    });
+    return null;
+  }
+}
+
 /** One stored piece, decrypted (in memory only). */
 async function storedPiece(
   setup: { dir: string; master: Buffer },
@@ -700,15 +757,13 @@ export async function watermarkedPiece(input: {
   // (the player shifts by it), so source second s is at timing.start + s.
   const cutting = piece.cutFrom !== null || piece.cutTo !== null;
   const timing = cutting ? await sizeTiming(setup, video, quality) : null;
-  let release: () => void;
-  try {
-    release = await encoders.acquire(ENCODER_WAIT_MS);
-  } catch {
-    throw new EncodersBusy();
-  }
-  let data: Buffer;
-  try {
-    data = await pipeThrough(
+  // The invisible mark is placed on the same stored timeline. It is never
+  // worth failing a piece for: without it the piece is made as before.
+  let mark = FORENSIC_MARK
+    ? await markFor(setup, video, playback.code, quality, piece, timing)
+    : null;
+  const encode = () =>
+    pipeThrough(
       "nice",
       [
         "-n",
@@ -720,21 +775,59 @@ export async function watermarkedPiece(input: {
           text: watermarkText(playback.username, playback.code),
           seeds: watermarkSeeds(setup.master, playback.id),
           fontFile: FONT_FILE,
-          cut: timing
-            ? {
-                from:
-                  piece.cutFrom === null ? null : timing.start + piece.cutFrom,
-                to: piece.cutTo === null ? null : timing.start + piece.cutTo,
-                hasAudio: timing.hasAudio,
-              }
-            : null,
+          mark,
+          cut:
+            timing && cutting
+              ? {
+                  from:
+                    piece.cutFrom === null
+                      ? null
+                      : timing.start + piece.cutFrom,
+                  to: piece.cutTo === null ? null : timing.start + piece.cutTo,
+                  hasAudio: timing.hasAudio,
+                }
+              : null,
         }),
       ],
       plain,
       ENCODE_TIMEOUT_MS,
     );
+  let release: () => void;
+  try {
+    release = await encoders.acquire(ENCODER_WAIT_MS);
+  } catch {
+    throw new EncodersBusy();
+  }
+  let data: Buffer;
+  try {
+    try {
+      data = await encode();
+    } catch (error) {
+      // Failed with the mark (not for taking too long): try once without.
+      if (!mark || /timed out/.test((error as Error).message)) throw error;
+      console.error("piece encode with the invisible mark failed", {
+        video: video.id,
+        quality,
+        index,
+        error: (error as Error).message.slice(-300),
+      });
+      mark = null;
+      data = await encode();
+    }
   } finally {
     release();
+  }
+
+  // A piece that should carry the mark but doesn't is served, not cached:
+  // the next request tries again.
+  if (FORENSIC_MARK && !mark) {
+    return {
+      data,
+      cacheHit: false,
+      mode,
+      code: playback.code,
+      tookMs: Date.now() - started,
+    };
   }
 
   const file = cachePiecePath(

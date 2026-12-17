@@ -424,3 +424,56 @@ export const viewerBlocks = pgTable(
     index("viewer_blocks_username_idx").on(table.username),
   ],
 );
+
+/**
+ * Checking a leaked copy for the invisible mark (docs/design.md, "Invisible
+ * mark"): an uploader sends the file (to forensic/<id>.part under
+ * VIDEO_STORAGE_DIR, like an upload), the worker analyses it one at a time
+ * and stores what it found in `result`, then deletes the file. Rows are
+ * deleted after 30 days.
+ */
+export const forensicJobs = pgTable(
+  "forensic_jobs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    requestedBy: varchar("requested_by", { length: 32 }).notNull(),
+    // The picked file's name, shown back only.
+    fileName: varchar("file_name", { length: 255 }).notNull(),
+    uploadBytes: bigint("upload_bytes", { mode: "number" }).notNull(),
+    receivedBytes: bigint("received_bytes", { mode: "number" })
+      .notNull()
+      .default(0),
+    // The video the uploader thinks it is, if any; otherwise every ready
+    // video is tried.
+    videoId: uuid("video_id").references(() => videos.id, {
+      onDelete: "set null",
+    }),
+    // `uploading` → `queued` → `running` → `done` / `failed`.
+    status: varchar("status", { length: 16 }).notNull().default("uploading"),
+    // What the worker is doing now (Japanese, shown while it runs).
+    stage: varchar("stage", { length: 100 }),
+    result: jsonb("result"),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("forensic_jobs_created_at_idx").on(table.createdAt),
+    index("forensic_jobs_status_idx").on(table.status),
+    check(
+      "forensic_jobs_status",
+      sql`${table.status} in ('uploading', 'queued', 'running', 'done', 'failed')`,
+    ),
+    check(
+      "forensic_jobs_received_within_upload",
+      sql`${table.receivedBytes} >= 0 and ${table.receivedBytes} <= ${table.uploadBytes}`,
+    ),
+    check("forensic_jobs_upload_positive", sql`${table.uploadBytes} > 0`),
+  ],
+);

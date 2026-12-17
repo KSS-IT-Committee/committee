@@ -5,6 +5,8 @@ import path from "node:path";
 
 import {
   cacheVideoPath,
+  forensicDir,
+  forensicPath,
   idFromEntry,
   partialVideoPath,
   uploadPath,
@@ -13,7 +15,7 @@ import {
   videosDir,
 } from "@/lib/video-layout";
 
-export { uploadPath };
+export { forensicPath, uploadPath };
 
 /**
  * Video files on disk, under VIDEO_STORAGE_DIR (a host folder the deploy
@@ -47,6 +49,11 @@ export function storageState(): StorageState {
 
 export async function ensureUploadsDir(dir: string): Promise<void> {
   await mkdir(uploadsDir(dir), { recursive: true, mode: 0o700 });
+}
+
+/** forensic/: leaked copies sent for checking, private to the app user. */
+export async function ensureForensicDir(dir: string): Promise<void> {
+  await mkdir(forensicDir(dir), { recursive: true, mode: 0o700 });
 }
 
 /** Free bytes on the storage disk, for an unprivileged writer. */

@@ -4,6 +4,7 @@ import { users } from "@kss/db/schema";
 import { asc, count, desc, eq, inArray, sql, sum } from "drizzle-orm";
 
 import {
+  forensicJobs,
   labels,
   uploaders,
   userLabels,
@@ -142,7 +143,8 @@ export async function quotaUsedBytes(
 
 /**
  * Everyone's uploads not yet converted (`pendingBytes`), and how much of the
- * ones still arriving is yet to come (`incomingBytes`).
+ * files still arriving is yet to come (`incomingBytes`): video uploads and
+ * leaked copies sent for checking (forensic_jobs), which share the disk.
  */
 export async function pendingUploadBytes(
   db: VideoExecutor = videoDb,
@@ -160,9 +162,18 @@ export async function pendingUploadBytes(
     })
     .from(videos)
     .where(inArray(videos.status, ["uploading", "queued", "converting"]));
+  const [checks] = await db
+    .select({
+      incoming:
+        sql<number>`coalesce(sum(${forensicJobs.uploadBytes} - ${forensicJobs.receivedBytes}), 0)`.mapWith(
+          Number,
+        ),
+    })
+    .from(forensicJobs)
+    .where(eq(forensicJobs.status, "uploading"));
   return {
     pendingBytes: row?.pending ?? 0,
-    incomingBytes: row?.incoming ?? 0,
+    incomingBytes: (row?.incoming ?? 0) + (checks?.incoming ?? 0),
   };
 }
 
