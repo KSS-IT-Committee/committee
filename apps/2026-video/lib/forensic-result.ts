@@ -64,6 +64,21 @@ export type ForensicResult = {
     leakTo: number | null;
     /** How surely the leak was placed in time (correlation, robust z). */
     alignment: { corr: number; z: number };
+    /** How it was placed (results from before this was kept lack it). */
+    placement?: {
+      /** What found the place: the sound, or the picture's movement. */
+      by: "sound" | "picture";
+      /** The place is certain (clear, checked by the picture, or by the mark). */
+      sure: boolean;
+      /** The mark named someone here, which settles the place too. */
+      confirmedByMark: boolean;
+      /** How well the leak's frames are this picture (R², 1: exactly). */
+      pictureFit: number;
+      /** Places measured (the chance of a wrong match counts them all). */
+      placesTried: number;
+    };
+    /** Other videos the same footage fits (checked by the picture). */
+    lookalikes?: { id: string; title: string; from: number; to: number }[];
     /** Clips of the video that cover the matched part. */
     clips: { id: string; title: string; start: number; end: number }[];
   } | null;
@@ -95,6 +110,24 @@ export function rangeText(
   return from === null || to === null
     ? null
     : `${formatDuration(from)}〜${formatDuration(to)}`;
+}
+
+/**
+ * How the leak was placed, as people read it: "音で特定・確実（透かしでも
+ * 確認）", or "映像の動きで特定・不確か". Null for results from before it
+ * was kept.
+ */
+export function placementText(
+  placement: NonNullable<ForensicResult["video"]>["placement"],
+): string | null {
+  if (!placement) return null;
+  const by = placement.by === "sound" ? "音で特定" : "映像の動きで特定";
+  const sure = placement.confirmedByMark
+    ? "確実（透かしでも確認）"
+    : placement.sure
+      ? "確実"
+      : "不確か";
+  return `${by}・${sure}・映像の一致 ${Math.round(Math.max(0, placement.pictureFit) * 100)}%・${placement.placesTried} か所を測定`;
 }
 
 /**

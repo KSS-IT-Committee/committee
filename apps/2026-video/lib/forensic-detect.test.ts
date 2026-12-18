@@ -1,14 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  alignLeak,
   blindDecode,
   blur,
   collectPieces,
   estimateShading,
   evidenceFor,
   falseMatchBound,
-  FEATURES,
   fitWarp,
   footageNeeded,
   type FrameMeasure,
@@ -22,8 +20,6 @@ import {
   preferenceOver,
   signsCache,
   signTail,
-  storedTimeOf,
-  toSignal,
   verdictOf,
   type Warp,
   warpPoint,
@@ -303,40 +299,6 @@ describe("registration", () => {
   });
 });
 
-describe("time alignment", () => {
-  function features(n: number): Float32Array[] {
-    let state = new Float32Array(FEATURES).map(() => random() * 100);
-    return Array.from({ length: n }, (_, i) => {
-      // A cut every ~3 s, slow drift between.
-      if (i % 30 === 0) state = state.map(() => random() * 255);
-      state = state.map((v) => v + (random() - 0.5) * 4);
-      return state.slice();
-    });
-  }
-
-  it("places an excerpt in the video", () => {
-    const whole = features(1200); // 120 s at 10 Hz
-    const times = whole.map((_, i) => 1.4 + i / 10);
-    const original = toSignal(times, whole);
-    // Seconds 33.3..93.3 of the video, re-zeroed, with noise.
-    const part = whole
-      .slice(333, 933)
-      .map((f) => f.map((v) => v + (random() - 0.5) * 6));
-    const leak = toSignal(
-      part.map((_, i) => i / 10),
-      part,
-    );
-    const aligned = alignLeak(leak, original);
-    expect(aligned).not.toBeNull();
-    expect(aligned!.z).toBeGreaterThan(8);
-    for (const w of aligned!.windows) {
-      expect(Math.abs(w.offset - (1.4 + 33.3))).toBeLessThan(0.06);
-    }
-    expect(storedTimeOf(aligned!.windows, 10)).toBeCloseTo(44.7, 1);
-    expect(storedTimeOf(aligned!.windows, 1000)).toBeNull();
-  });
-});
-
 /** Pieces whose measures are `gain` × the chips `coded` gives each slot. */
 function idealPieces(
   coded: number[],
@@ -439,33 +401,5 @@ describe("guards", () => {
       code: "AB12CD",
       bitsSeen: CODED_BITS,
     });
-  });
-
-  it("keeps a still stretch at its neighbour's shift without searching", () => {
-    let state = new Float32Array(FEATURES).map(() => random() * 100);
-    const whole = Array.from({ length: 1200 }, (_, i) => {
-      if (i % 30 === 0) state = state.map(() => random() * 255);
-      state = state.map((v) => v + (random() - 0.5) * 4);
-      return state.slice();
-    });
-    const original = toSignal(
-      whole.map((_, i) => i / 10),
-      whole,
-    );
-    // 30 s that move, then 90 s of one frozen frame.
-    const part = [
-      ...whole.slice(200, 500),
-      ...Array.from({ length: 900 }, () => whole[499].slice()),
-    ];
-    const leak = toSignal(
-      part.map((_, i) => i / 10),
-      part,
-    );
-    const started = Date.now();
-    const aligned = alignLeak(leak, original)!;
-    expect(Date.now() - started).toBeLessThan(2000);
-    for (const w of aligned.windows) {
-      expect(Math.abs(w.offset - 20)).toBeLessThan(0.06);
-    }
   });
 });

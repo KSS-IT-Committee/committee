@@ -4,10 +4,10 @@
  * worker/forensic.ts feeds it decoded frames; docs/design.md ("Invisible
  * mark") explains the method and its limits.
  *
- * 1. Time: tiny frames of the leak and of the stored original give a few
- *    numbers each (block means); their cross-correlation over time finds
- *    where the leak sits in the video (FFT), then each ~10 s window is
- *    refined on its own. Robust to scaling, cropping and frame rate.
+ * 1. Time: which video and where in it is lib/forensic-align.ts (the sound,
+ *    and the picture's movement); the picture checks each place found
+ *    (fitQuality below) and the mark itself decides between places that
+ *    look alike.
  * 2. Space: a homography from the original's picture to the leak's
  *    (cropped, scaled, or filmed at an angle) is fitted to matched frames
  *    by Levenberg–Marquardt on normalized brightness, coarse to fine.
@@ -462,6 +462,101 @@ function fitFrame(
   }
   if (count < n * 0.25 || !(total > 0) || left / total > 0.5) return null;
   return { coef, used };
+}
+
+/** How well a leaked frame shows the original's picture (fitQuality). */
+export type FrameQuality = {
+  /** Share of the leak's variation a cubic of the original explains. */
+  plain: number;
+  /** The same with the worst-fitting points (anything drawn over) left out. */
+  robust: number;
+};
+
+/**
+ * How well a leaked frame, warped back, is the original's picture: R² of
+ * the leak's brightness as a cubic of the original's, over all points in
+ * frame (`plain`: what a moment earlier or later loses, when people move)
+ * and without the worst-fitting ones (`robust`: is this the picture at
+ * all, captions and logos aside). Null when under a quarter is in frame.
+ */
+export function fitQuality(
+  original: Gray,
+  leak: Gray,
+  warp: Warp,
+): FrameQuality | null {
+  const { width: w, height: h } = original;
+  const n = w * h;
+  const l = warpLeak(leak, warp, w, h);
+  const used = new Uint8Array(n);
+  let inside = 0;
+  for (let i = 0; i < n; i++) {
+    used[i] = Number.isNaN(l[i]) ? 0 : 1;
+    inside += used[i];
+  }
+  if (inside < n * 0.25) return null;
+  const r2 = () => {
+    const ata = Array.from({ length: POLY }, () => new Array(POLY).fill(0));
+    const atb = new Array(POLY).fill(0);
+    const f = new Array(POLY).fill(0);
+    let count = 0;
+    let mean = 0;
+    for (let i = 0; i < n; i++) {
+      if (!used[i]) continue;
+      const o = original.data[i] / 255;
+      f[0] = 1;
+      f[1] = o;
+      f[2] = o * o;
+      f[3] = o * o * o;
+      for (let a = 0; a < POLY; a++) {
+        atb[a] += f[a] * l[i];
+        for (let b = a; b < POLY; b++) ata[a][b] += f[a] * f[b];
+      }
+      count++;
+      mean += l[i];
+    }
+    for (let a = 0; a < POLY; a++) {
+      for (let b = 0; b < a; b++) ata[a][b] = ata[b][a];
+      ata[a][a] += 1e-6;
+    }
+    const coef = solve(ata, atb);
+    mean /= Math.max(1, count);
+    const res = new Float64Array(n);
+    let total = 0;
+    let left = 0;
+    for (let i = 0; i < n; i++) {
+      if (!used[i]) continue;
+      res[i] = l[i] - (coef ? cubicAt(coef, original.data[i]) : mean);
+      total += (l[i] - mean) ** 2;
+      left += res[i] ** 2;
+    }
+    return { value: total > 0 ? Math.max(0, 1 - left / total) : 0, res };
+  };
+  const first = r2();
+  // Then without points beyond 3 robust sigmas (twice).
+  let robust = first;
+  for (let round = 0; round < 2; round++) {
+    const sizes: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (used[i]) sizes.push(Math.abs(robust.res[i]));
+    }
+    sizes.sort((a, b) => a - b);
+    const sigma = Math.max(0.5, 1.4826 * sizes[Math.floor(sizes.length / 2)]);
+    for (let i = 0; i < n; i++) {
+      if (used[i] && Math.abs(robust.res[i]) > 3 * sigma) used[i] = 0;
+    }
+    robust = r2();
+  }
+  return { plain: first.value, robust: robust.value };
+}
+
+/** A leaked frame warped back onto the original's grid (NaN outside). */
+export function warpedLeak(
+  leak: Gray,
+  warp: Warp,
+  w: number,
+  h: number,
+): Float64Array {
+  return warpLeak(leak, warp, w, h);
 }
 
 /** The cubic's value at a point (the leak's brightness for the original's). */
@@ -968,322 +1063,6 @@ export function blindDecode(
   // A code that fits the votes no better than chance is no reading.
   if (!(result.agreement > 0)) return { code: null, agreement: 0, bitsSeen };
   return { ...result, bitsSeen };
-}
-
-/* ─────────────────────────── time ─────────────────────────── */
-
-/** Block means of a tiny frame: the numbers time alignment compares. */
-export const FEATURE_GRID = 4;
-export const FEATURES = FEATURE_GRID * FEATURE_GRID;
-
-/**
- * Brightness of a 4×4 grid over the middle 70% of a tiny gray frame: the
- * edges are left out, where crops, black bars and a filmed frame's
- * surroundings differ most.
- */
-export function frameFeatures(
-  width: number,
-  height: number,
-  bytes: Uint8Array,
-): Float32Array {
-  const out = new Float32Array(FEATURES);
-  const counts = new Float32Array(FEATURES);
-  const x0 = width * 0.15;
-  const x1 = width * 0.85;
-  const y0 = height * 0.15;
-  const y1 = height * 0.85;
-  for (let y = 0; y < height; y++) {
-    if (y + 0.5 < y0 || y + 0.5 > y1) continue;
-    const gy = Math.min(
-      FEATURE_GRID - 1,
-      Math.floor(((y + 0.5 - y0) / (y1 - y0)) * FEATURE_GRID),
-    );
-    for (let x = 0; x < width; x++) {
-      if (x + 0.5 < x0 || x + 0.5 > x1) continue;
-      const gx = Math.min(
-        FEATURE_GRID - 1,
-        Math.floor(((x + 0.5 - x0) / (x1 - x0)) * FEATURE_GRID),
-      );
-      out[gy * FEATURE_GRID + gx] += bytes[y * width + x];
-      counts[gy * FEATURE_GRID + gx] += 1;
-    }
-  }
-  for (let i = 0; i < FEATURES; i++) out[i] /= Math.max(1, counts[i]);
-  return out;
-}
-
-/** Samples per second of the time-alignment signal. */
-export const SIGNAL_RATE = 10;
-
-/** Features on a regular SIGNAL_RATE grid, starting at `start` seconds. */
-export type Signal = { start: number; values: Float32Array[] };
-
-/**
- * Resamples features taken at `times` onto a regular grid (nearest
- * sample), then makes each feature's temporal changes stand out: the
- * difference from its own running mean over ~2 s, scaled to unit spread.
- * What remains (cuts, motion, fades) survives crops and camera exposure.
- */
-export function toSignal(times: number[], features: Float32Array[]): Signal {
-  if (times.length === 0) return { start: 0, values: [] };
-  const start = times[0];
-  const length = Math.max(
-    1,
-    Math.round((times[times.length - 1] - start) * SIGNAL_RATE) + 1,
-  );
-  const raw: Float32Array[] = Array.from(
-    { length: FEATURES },
-    () => new Float32Array(length),
-  );
-  let at = 0;
-  for (let i = 0; i < length; i++) {
-    const t = start + i / SIGNAL_RATE;
-    while (
-      at + 1 < times.length &&
-      Math.abs(times[at + 1] - t) <= Math.abs(times[at] - t)
-    ) {
-      at++;
-    }
-    for (let f = 0; f < FEATURES; f++) raw[f][i] = features[at][f];
-  }
-  const half = SIGNAL_RATE;
-  const values = raw.map((series) => {
-    const out = new Float32Array(length);
-    const prefix = new Float64Array(length + 1);
-    for (let i = 0; i < length; i++) prefix[i + 1] = prefix[i] + series[i];
-    for (let i = 0; i < length; i++) {
-      const a = Math.max(0, i - half);
-      const b = Math.min(length, i + half + 1);
-      out[i] = series[i] - (prefix[b] - prefix[a]) / (b - a);
-    }
-    let s2 = 0;
-    for (let i = 0; i < length; i++) s2 += out[i] * out[i];
-    const sd = Math.sqrt(s2 / length) || 1;
-    for (let i = 0; i < length; i++) out[i] /= sd;
-    return out;
-  });
-  return { start, values };
-}
-
-/** In-place iterative radix-2 FFT of (re, im); length a power of two. */
-export function fft(re: Float64Array, im: Float64Array, inverse = false): void {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      [re[i], re[j]] = [re[j], re[i]];
-      [im[i], im[j]] = [im[j], im[i]];
-    }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const angle = ((inverse ? 2 : -2) * Math.PI) / len;
-    const wr = Math.cos(angle);
-    const wi = Math.sin(angle);
-    for (let i = 0; i < n; i += len) {
-      let cr = 1;
-      let ci = 0;
-      for (let k = 0; k < len / 2; k++) {
-        const a = i + k;
-        const b = a + len / 2;
-        const tr = re[b] * cr - im[b] * ci;
-        const ti = re[b] * ci + im[b] * cr;
-        re[b] = re[a] - tr;
-        im[b] = im[a] - ti;
-        re[a] += tr;
-        im[a] += ti;
-        const nr = cr * wr - ci * wi;
-        ci = cr * wi + ci * wr;
-        cr = nr;
-      }
-    }
-  }
-  if (inverse) {
-    for (let i = 0; i < n; i++) {
-      re[i] /= n;
-      im[i] /= n;
-    }
-  }
-}
-
-/**
- * Where `part` best fits inside `whole`, as a shift in samples (part sample
- * i ↔ whole sample i + shift), searching every shift that keeps at least
- * `minOverlap` samples in common: the summed correlation of all features,
- * divided by the overlap. Also how far the best stands out from the rest
- * (robust z: (best − median) / (1.4826 · MAD)).
- */
-export function bestShift(
-  part: Signal,
-  whole: Signal,
-  minOverlap: number,
-): { shift: number; corr: number; z: number } | null {
-  const a = part.values[0]?.length ?? 0;
-  const b = whole.values[0]?.length ?? 0;
-  if (a === 0 || b === 0) return null;
-  let size = 1;
-  while (size < a + b) size <<= 1;
-  const acc = new Float64Array(size);
-  for (let f = 0; f < FEATURES; f++) {
-    const pr = new Float64Array(size);
-    const pi = new Float64Array(size);
-    const wr = new Float64Array(size);
-    const wi = new Float64Array(size);
-    for (let i = 0; i < a; i++) pr[i] = part.values[f][i];
-    for (let i = 0; i < b; i++) wr[i] = whole.values[f][i];
-    fft(pr, pi);
-    fft(wr, wi);
-    // corr[s] = Σ part[i]·whole[i+s]: whole × conj(part).
-    for (let i = 0; i < size; i++) {
-      const r = wr[i] * pr[i] + wi[i] * pi[i];
-      const im = wi[i] * pr[i] - wr[i] * pi[i];
-      wr[i] = r;
-      wi[i] = im;
-    }
-    fft(wr, wi, true);
-    for (let i = 0; i < size; i++) acc[i] += wr[i];
-  }
-  const scores: { shift: number; corr: number }[] = [];
-  const need = Math.min(minOverlap, a, b);
-  for (let shift = -(a - 1); shift <= b - 1; shift++) {
-    const overlap = Math.min(a, b - shift) - Math.max(0, -shift);
-    if (overlap < need) continue;
-    const value = acc[(shift + size) % size];
-    scores.push({ shift, corr: value / (overlap * FEATURES) });
-  }
-  if (scores.length === 0) return null;
-  let best = scores[0];
-  for (const s of scores) if (s.corr > best.corr) best = s;
-  const sorted = scores.map((s) => s.corr).sort((x, y) => x - y);
-  const median = sorted[Math.floor(sorted.length / 2)];
-  const mad =
-    sorted.map((x) => Math.abs(x - median)).sort((x, y) => x - y)[
-      Math.floor(sorted.length / 2)
-    ] || 1e-6;
-  return {
-    shift: best.shift,
-    corr: best.corr,
-    z: (best.corr - median) / (1.4826 * mad),
-  };
-}
-
-/** Correlation of `part` at one shift into `whole` (as in bestShift). */
-export function corrAt(
-  part: Signal,
-  whole: Signal,
-  shift: number,
-  from = 0,
-  to = part.values[0]?.length ?? 0,
-): number {
-  let s = 0;
-  let n = 0;
-  const b = whole.values[0]?.length ?? 0;
-  for (let i = from; i < to; i++) {
-    const j = i + shift;
-    if (j < 0 || j >= b) continue;
-    for (let f = 0; f < FEATURES; f++)
-      s += part.values[f][i] * whole.values[f][j];
-    n++;
-  }
-  return n > 0 ? s / (n * FEATURES) : 0;
-}
-
-/** Where a stretch of the leak is on the stored timeline. */
-export type Alignment = {
-  /** Leak seconds from..to map to stored time leak second + offset. */
-  leakFrom: number;
-  leakTo: number;
-  offset: number;
-  corr: number;
-};
-
-/**
- * A window whose features vary less than this (mean square; the whole
- * leak's is 1) is a still: kept at its neighbour's shift, never searched.
- */
-const STILL_ENERGY = 0.01;
-
-function windowEnergy(signal: Signal, from: number, to: number): number {
-  let sum = 0;
-  for (const series of signal.values) {
-    for (let i = from; i < to; i++) sum += series[i] * series[i];
-  }
-  return sum / Math.max(1, (to - from) * signal.values.length);
-}
-
-/** Seconds per window when aligning the leak piecewise. */
-export const WINDOW_SECONDS = 10;
-
-/**
- * The leak's place in the video, window by window: the best shift of the
- * whole leak first (FFT), then each window searched ±3 s around the shift of
- * its neighbour (so slow drift is followed), falling back to a search of
- * the whole video for a window that fits badly (a cut-together leak). A
- * window with too little motion to place keeps its neighbour's shift;
- * frames that then don't match the original are dropped when measured.
- */
-export function alignLeak(
-  leak: Signal,
-  original: Signal,
-): { windows: Alignment[]; corr: number; z: number } | null {
-  const total = leak.values[0]?.length ?? 0;
-  const global = bestShift(leak, original, 5 * SIGNAL_RATE);
-  if (!global) return null;
-  const size = WINDOW_SECONDS * SIGNAL_RATE;
-  const windows: Alignment[] = [];
-  let around = global.shift;
-  const accept = Math.max(0.15, global.corr * 0.4);
-  for (let from = 0; from < total; from += size) {
-    const to = Math.min(total, from + size);
-    if (to - from < SIGNAL_RATE * 2) break;
-    let best = { shift: around, corr: -Infinity };
-    for (let d = -3 * SIGNAL_RATE; d <= 3 * SIGNAL_RATE; d++) {
-      const c = corrAt(leak, original, around + d, from, to);
-      if (c > best.corr) best = { shift: around + d, corr: c };
-    }
-    // A window with (almost) no change in it (a still) can't be placed
-    // anywhere; searching the whole video for it would only cost time.
-    if (best.corr < accept && windowEnergy(leak, from, to) >= STILL_ENERGY) {
-      const piece: Signal = {
-        start: leak.start + from / SIGNAL_RATE,
-        values: leak.values.map((v) => v.slice(from, to)),
-      };
-      const found = bestShift(piece, original, to - from);
-      if (found && found.corr >= accept && found.z >= 6) {
-        best = { shift: found.shift - from, corr: found.corr };
-      }
-    }
-    // Little happens in this window (a still or a slow fade): the shift of
-    // its neighbour holds, unless it clearly fits elsewhere.
-    if (best.corr < accept) best = { shift: around, corr: best.corr };
-    around = best.shift;
-    // Between samples: the vertex of a parabola through the peak and its
-    // neighbours (a frame matters; samples are 0.1 s apart).
-    const before = corrAt(leak, original, best.shift - 1, from, to);
-    const after = corrAt(leak, original, best.shift + 1, from, to);
-    const curve = before - 2 * best.corr + after;
-    const fraction =
-      curve < 0
-        ? Math.max(-0.5, Math.min(0.5, (before - after) / (2 * curve)))
-        : 0;
-    windows.push({
-      leakFrom: leak.start + from / SIGNAL_RATE,
-      leakTo: leak.start + to / SIGNAL_RATE,
-      offset:
-        original.start + (best.shift + fraction) / SIGNAL_RATE - leak.start,
-      corr: best.corr,
-    });
-  }
-  return { windows, corr: global.corr, z: global.z };
-}
-
-/** The stored time of leak second `t`, or null if no window covers it. */
-export function storedTimeOf(windows: Alignment[], t: number): number | null {
-  for (const w of windows) {
-    if (t >= w.leakFrom && t < w.leakTo) return t + w.offset;
-  }
-  return null;
 }
 
 /** The secret signs per piece for a video, remembered (for scoring). */

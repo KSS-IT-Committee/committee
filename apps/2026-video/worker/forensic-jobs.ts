@@ -17,11 +17,23 @@ import type { Sql } from "postgres";
 
 import { clipPieces, type PlannedPiece, wholePieces } from "../lib/clip.ts";
 import {
-  bestShift,
+  type Alignment,
+  alternativePlacement,
+  audioFeatures,
+  findPlacements,
+  type Hypothesis,
+  type Placement,
+  refineOffset,
+  type Series,
+  storedTimeOf,
+  type Window,
+} from "../lib/forensic-align.ts";
+import {
   blindDecode,
   closestRival,
+  falseMatchBound,
   HINT_P,
-  SIGNAL_RATE,
+  MATCH_P,
   signsCache,
   verdictOf,
 } from "../lib/forensic-detect.ts";
@@ -46,19 +58,25 @@ import {
   videoPath,
 } from "../lib/video-layout.ts";
 import {
+  type Analysis,
   type Candidate,
+  leakRegistered,
+  type LeakSound,
   measureLeak,
-  originalSignal,
+  PICTURE_MIN_FIT,
+  placementWarp,
   probeLeak,
   type Progress,
   readLeak,
+  readLeakSound,
   scoreCandidates,
+  storedPictureIndex,
+  storedSound,
+  storedSoundIndex,
   type StoredSource,
   timingStart,
 } from "./forensic.ts";
 
-/** A video the leak is placed in only when its time fit stands out this much. */
-const ALIGN_MIN_Z = 8;
 /** Jobs (and their results) are kept this long. */
 export const FORENSIC_DAYS = 30;
 /** An upload nobody touched for this long is dropped. */
@@ -240,6 +258,169 @@ async function candidatesFor(
   return { playbacks, served };
 }
 
+/**
+ * Features of stored videos kept between checks in this process (by media
+ * and size): sound for every check, the picture's only once a check
+ * needed them (decoding every frame is the slow part). Oldest dropped
+ * past INDEX_BYTES.
+ */
+type CachedIndex = {
+  sound?: Series | null;
+  picture?: { coarse: Series; registered: Series };
+};
+const indexCache = new Map<string, CachedIndex>();
+const INDEX_BYTES = 256 * 1024 * 1024;
+
+const seriesBytes = (s: Series | null | undefined) =>
+  s ? s.values.reduce((a, v) => a + v.byteLength, 0) : 0;
+
+function cachedIndex(source: StoredSource): CachedIndex {
+  const key = `${source.mediaId}:${source.quality}:${source.segmentSeconds.length}`;
+  let entry = indexCache.get(key);
+  if (entry) {
+    // Most recently used last.
+    indexCache.delete(key);
+  } else {
+    entry = {};
+  }
+  indexCache.set(key, entry);
+  let total = 0;
+  for (const e of indexCache.values()) {
+    total +=
+      seriesBytes(e.sound) +
+      seriesBytes(e.picture?.coarse) +
+      seriesBytes(e.picture?.registered);
+  }
+  for (const [k, e] of indexCache) {
+    if (total <= INDEX_BYTES || e === entry) break;
+    total -=
+      seriesBytes(e.sound) +
+      seriesBytes(e.picture?.coarse) +
+      seriesBytes(e.picture?.registered);
+    indexCache.delete(k);
+  }
+  return entry;
+}
+
+/** A place in one video to measure the mark at. */
+type PlaceOption = {
+  video: VideoRow;
+  source: StoredSource;
+  windows: Alignment[];
+  by: "sound" | "picture";
+  /** Windows that placed it on their own, and how far they stood out. */
+  support: number;
+  meanZ: number;
+  /** Other places the same windows fit about as well. */
+  lookalikes: number;
+  /** The picture path's warp misfit (lower: the leak is this picture). */
+  warpCost?: number;
+};
+
+/**
+ * Supported windows of the option's biggest part: a wrong video tends to
+ * take a leak as a mosaic of short unrelated parts.
+ */
+function biggestPart(option: PlaceOption): number {
+  const counts = new Map<number, number>();
+  for (const w of option.windows) {
+    if (!w.supported) continue;
+    const key = Math.round(w.offset);
+    let found = false;
+    for (const [k, c] of counts) {
+      if (Math.abs(k - key) <= 1) {
+        counts.set(k, c + 1);
+        found = true;
+        break;
+      }
+    }
+    if (!found) counts.set(key, 1);
+  }
+  return Math.max(0, ...counts.values());
+}
+
+/** A place, measured (on the first part of the leak while screening). */
+type Tried = {
+  option: PlaceOption;
+  start: number;
+  analysis: Analysis;
+  scored: Scored;
+  screened: boolean;
+};
+
+type Scored = {
+  playbacks: PlaybackRow[];
+  served: Map<string, Map<number, Set<string>>>;
+  viewerCandidates: Candidate[];
+  playbackCandidates: Candidate[];
+  best: number;
+};
+
+/** Seconds of the leak each place is screened on before one is chosen. */
+const SCREEN_SECONDS = 60;
+/** Places measured at most per check. */
+const MAX_TRIED = 6;
+/** A place counts as clearly found with this much support. */
+const STRONG_Z = 8;
+
+const isStrong = (o: PlaceOption) =>
+  (o.support >= 2 && o.meanZ >= STRONG_Z) ||
+  (o.support >= 1 && o.meanZ >= 1.5 * STRONG_Z);
+
+/**
+ * A moving picture must fit its placed moments better than a moment or two
+ * away (R²): a wrong place fits about as well anywhere. Measured: right
+ * places +0.0008 to +0.0015 on a nearly still stage (few people moving),
+ * +0.02 filmed, +0.13 to +0.4 with lots of movement; wrong places −0.002
+ * to −0.008 (filmed gym leak placed in another rehearsal).
+ */
+const PICTURE_MIN_MARGIN = 0.0005;
+
+const pictureFits = (a: Analysis) =>
+  a.picture.fit >= PICTURE_MIN_FIT &&
+  (!a.picture.moving || a.picture.margin >= PICTURE_MIN_MARGIN);
+
+/**
+ * Sure of a place without the mark: the picture fits there and the sound
+ * placed it clearly, or the picture's movement placed 30 s or more of it in
+ * one stretch (a wrong video gives at most short, scattered matches).
+ */
+const placedSurely = (t: { option: PlaceOption; analysis: Analysis }) =>
+  pictureFits(t.analysis) &&
+  (t.option.by === "sound"
+    ? isStrong(t.option)
+    : biggestPart(t.option) >= 3 && isStrong(t.option));
+
+/** Candidates of a video (its playbacks and viewers) from the logs. */
+async function candidatesOf(
+  sql: Sql,
+  video: VideoRow,
+  coded: (code: string) => number[],
+): Promise<Omit<Scored, "best">> {
+  const { playbacks, served } = await candidatesFor(sql, video);
+  const valid = playbacks.filter((p) => CODE.test(p.code));
+  const playbackCandidates: Candidate[] = valid.map((p) => ({
+    key: p.id,
+    codedOf: () => [coded(p.code)],
+  }));
+  const usernames = [...new Set(valid.map((p) => p.username))];
+  const viewerCandidates: Candidate[] = usernames.map((username) => {
+    const own = [
+      ...new Set(
+        valid.filter((p) => p.username === username).map((p) => p.code),
+      ),
+    ];
+    const pieces = served.get(username);
+    return {
+      key: username,
+      // The codes logged for that piece; all of theirs where none was.
+      codedOf: (piece) =>
+        [...(pieces?.get(piece) ?? own)].map((code) => coded(code)),
+    };
+  });
+  return { playbacks: valid, served, viewerCandidates, playbackCandidates };
+}
+
 /** The leak checked: which video, which viewer and playback. */
 export async function analyzeLeak(options: {
   sql: Sql;
@@ -256,6 +437,7 @@ export async function analyzeLeak(options: {
   progress?.("流出ファイルを読み込み中");
   const info = await probeLeak(file, signal);
   const leak = await readLeak(file, info, signal);
+  const sound = await readLeakSound(file, info, signal);
   const notes: string[] = [];
   const empty: ForensicResult = {
     version: 1,
@@ -283,72 +465,337 @@ export async function analyzeLeak(options: {
     );
   }
 
-  // Which video: the one whose time signal the leak fits best.
   const videos = await readyVideos(sql, videoId);
   empty.videosTried = videos.length;
-  let best: {
-    video: VideoRow;
-    source: StoredSource;
-    signal: Awaited<ReturnType<typeof originalSignal>>;
-    corr: number;
-    z: number;
-  } | null = null;
-  for (const [i, video] of videos.entries()) {
-    if (signal?.aborted) throw new Error("stopped");
-    progress?.(`元動画と照合中（${i + 1}/${videos.length}）`);
-    const source = sourceOf(storage, master, video);
-    let original;
-    try {
-      original = await originalSignal(source, signal);
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      notes.push(`「${video.title}」を読み込めませんでした`);
-      continue;
+  const sources = videos.map((v) => sourceOf(storage, master, v));
+  const unreadable = new Set<string>();
+  const markUnreadable = (i: number, error: unknown) => {
+    if (signal?.aborted) throw error;
+    if (!unreadable.has(videos[i].id)) {
+      unreadable.add(videos[i].id);
+      notes.push(`「${videos[i].title}」を読み込めませんでした`);
     }
-    const fit = bestShift(leak.signal, original, 5 * SIGNAL_RATE);
-    if (!fit) continue;
-    if (!best || fit.z > best.z) {
-      best = { video, source, signal: original, corr: fit.corr, z: fit.z };
+  };
+  const starts = new Map<string, number>();
+  const startOf = async (source: StoredSource) => {
+    let s = starts.get(source.mediaId);
+    if (s === undefined) {
+      s = await timingStart(source, signal);
+      starts.set(source.mediaId, s);
     }
+    return s;
+  };
+
+  const optionsFrom = (
+    placements: Placement[],
+    hypotheses: Hypothesis[],
+    windows: Window[],
+    series: Series,
+    indexOf: (i: number) => number,
+    by: PlaceOption["by"],
+  ): PlaceOption[] => {
+    const out: PlaceOption[] = [];
+    for (const p of placements) {
+      const all = [
+        p,
+        ...p.alternatives.map((a) =>
+          alternativePlacement(series, windows, p, a, hypotheses),
+        ),
+      ];
+      for (const q of all) {
+        const i = indexOf(q.video);
+        out.push({
+          video: videos[i],
+          source: sources[i],
+          windows: q.windows,
+          by,
+          support: q.support,
+          meanZ: q.meanZ,
+          lookalikes: all.length - 1,
+        });
+      }
+    }
+    return out;
+  };
+
+  // Codes' payloads, computed once per check.
+  const payloads = new Map<string, number[]>();
+  const coded = (code: string) => {
+    let c = payloads.get(code);
+    if (!c) {
+      c = encodePayload(code);
+      payloads.set(code, c);
+    }
+    return c;
+  };
+  const key = markKey(master);
+  const candidateCache = new Map<string, Omit<Scored, "best">>();
+
+  const tried: Tried[] = [];
+  /** `b` puts every moment `a` places (by its own windows) where `a` does. */
+  const sameAs = (a: PlaceOption, b: PlaceOption) =>
+    a.video.id === b.video.id &&
+    a.windows
+      .filter((w) => w.supported)
+      .every((w) => {
+        const mid = (w.leakFrom + w.leakTo) / 2;
+        const t = storedTimeOf(b.windows, mid);
+        return t !== null && Math.abs(t - (mid + w.offset)) < 1;
+      });
+  /** Measure each new place (on the leak's first minute) and score it. */
+  const screen = async (list: PlaceOption[]) => {
+    for (const option of list) {
+      if (tried.length >= MAX_TRIED) return;
+      if (tried.some((t) => sameAs(t.option, option))) continue;
+      if (signal?.aborted) throw new Error("stopped");
+      progress?.(`透かしを測定中（候補 ${tried.length + 1}）`);
+      let analysis: Analysis | null = null;
+      let start = 0;
+      try {
+        start = await startOf(option.source);
+        analysis = await measureLeak({
+          source: option.source,
+          leak,
+          windows: option.windows,
+          start,
+          maxSeconds: SCREEN_SECONDS,
+          signal,
+        });
+      } catch (error) {
+        markUnreadable(videos.indexOf(option.video), error);
+      }
+      if (!analysis) continue;
+      let base = candidateCache.get(option.video.id);
+      if (!base) {
+        base = await candidatesOf(sql, option.video, coded);
+        candidateCache.set(option.video.id, base);
+      }
+      const signsOf = signsCache((piece) =>
+        pieceSigns(key, option.video.id, piece),
+      );
+      const scores = scoreCandidates(analysis.pieces, signsOf, [
+        ...base.viewerCandidates,
+        ...base.playbackCandidates,
+      ]);
+      tried.push({
+        option,
+        start,
+        analysis,
+        scored: { ...base, best: scores[0]?.p ?? 1 },
+        screened: true,
+      });
+    }
+  };
+  const settled = () =>
+    tried.some(
+      (t) =>
+        t.scored.best <= MATCH_P / 1000 ||
+        // The same footage in other videos was measured too (the sound's
+        // alternatives); the picture can't tell copies apart either.
+        placedSurely(t),
+    );
+
+  // 1. The sound, when the leak has any.
+  if (sound) {
+    progress?.("音で照合中");
+    const usable: number[] = [];
+    const series: Series[] = [];
+    for (const [i, source] of sources.entries()) {
+      if (signal?.aborted) throw new Error("stopped");
+      const entry = cachedIndex(source);
+      if (entry.sound === undefined) {
+        try {
+          entry.sound = await storedSoundIndex(source, signal);
+        } catch (error) {
+          markUnreadable(i, error);
+          continue;
+        }
+      }
+      if (entry.sound) {
+        usable.push(i);
+        series.push(entry.sound);
+      }
+    }
+    const found = findPlacements(sound.coarse, series);
+    const options = optionsFrom(
+      found.placements,
+      found.hypotheses,
+      found.windows,
+      sound.coarse,
+      (v) => usable[v],
+      "sound",
+    );
+    // Each place's offsets to the 20 ms of the 50 Hz sound.
+    for (const o of options) {
+      if (signal?.aborted) throw new Error("stopped");
+      await refineBySound(o, sound, signal).catch((error: unknown) => {
+        if (signal?.aborted) throw error;
+      });
+    }
+    await screen(options);
   }
-  if (!best || best.z < ALIGN_MIN_Z) {
+
+  // 2. The picture's movement: without sound, or when the sound found
+  // nothing sure (another soundtrack, a song played twice, silence).
+  if (!settled()) {
+    progress?.("映像の動きで照合中");
+    const series: Series[] = [];
+    const usable: number[] = [];
+    for (const [i, source] of sources.entries()) {
+      if (signal?.aborted) throw new Error("stopped");
+      progress?.(`映像の動きで照合中（${i + 1}/${sources.length}）`);
+      const entry = cachedIndex(source);
+      if (!entry.picture) {
+        try {
+          entry.picture = await storedPictureIndex(source, signal);
+        } catch (error) {
+          markUnreadable(i, error);
+          continue;
+        }
+      }
+      usable.push(i);
+      series.push(entry.picture.coarse);
+    }
+    // Each framing the leak is read in (all of it, or a centred part);
+    // their places best first.
+    const coarse = leak.coarse.map((c) => ({
+      series: c,
+      ...findPlacements(c, series),
+    }));
+    // The coarse places' videos, each searched again on a grid over its
+    // own picture (the leak seen through that video's warp): the moving
+    // performers place it to a tenth of a second, and a video whose
+    // picture this isn't fits nowhere.
+    const order: number[] = [];
+    const firstWindows = new Map<number, Alignment[]>();
+    const consider = (video: number, windows: Alignment[]) => {
+      if (order.includes(video) || order.length >= MAX_TRIED) return;
+      order.push(video);
+      firstWindows.set(video, windows);
+    };
+    const placed = coarse
+      .flatMap((c) => c.placements.map((p) => ({ c, p })))
+      .sort((a, b) => b.p.support - a.p.support || b.p.meanZ - a.p.meanZ);
+    for (const { c, p } of placed) {
+      consider(p.video, p.windows);
+      for (const a of p.alternatives) {
+        consider(
+          a.video,
+          alternativePlacement(c.series, c.windows, p, a, c.hypotheses).windows,
+        );
+      }
+    }
+    // Videos with a decent single window too (a short or very still leak).
+    for (const h of coarse
+      .flatMap((c) => c.hypotheses)
+      .sort((a, b) => Math.max(...b.z) - Math.max(...a.z))) {
+      consider(h.video, [
+        {
+          leakFrom: 0,
+          leakTo: Infinity,
+          offset: h.offset,
+          supported: true,
+          corr: Math.max(...h.corr),
+          z: Math.max(...h.z),
+        },
+      ]);
+    }
+    const refined: PlaceOption[] = [];
+    for (const v of order) {
+      if (signal?.aborted) throw new Error("stopped");
+      const i = usable[v];
+      const entry = cachedIndex(sources[i]);
+      if (!entry.picture) continue;
+      let warp: Awaited<ReturnType<typeof placementWarp>> = null;
+      try {
+        warp = await placementWarp({
+          source: sources[i],
+          leak,
+          windows: firstWindows.get(v) ?? [],
+          start: await startOf(sources[i]),
+          signal,
+        });
+      } catch (error) {
+        markUnreadable(i, error);
+      }
+      if (!warp) continue;
+      const registered = leakRegistered(leak, warp.warp);
+      const fine = findPlacements(registered, [entry.picture.registered]);
+      refined.push(
+        ...optionsFrom(
+          fine.placements,
+          fine.hypotheses,
+          fine.windows,
+          registered,
+          () => i,
+          "picture",
+        ).map((o) => ({ ...o, warpCost: warp.cost })),
+      );
+    }
+    // One long stretch in a picture the leak's frames fit first.
+    refined.sort(
+      (a, b) =>
+        biggestPart(b) - biggestPart(a) ||
+        (a.warpCost ?? 0) - (b.warpCost ?? 0) ||
+        b.meanZ - a.meanZ,
+    );
+    await screen(refined);
+  }
+
+  if (tried.length === 0) {
     notes.push(
       videoId
-        ? "指定した動画と時間の流れが合いませんでした。動画を指定せずに試してください"
-        : "どの動画とも時間の流れが合いませんでした（短すぎる、静止画が多い、別の動画など）",
+        ? "指定した動画のどこにも合いませんでした。動画を指定せずに試してください"
+        : "動画・時間を特定できません（どの動画とも音・映像の動きが合いませんでした。短すぎる、ずっと止まっている、別の動画など）",
     );
     return empty;
   }
 
-  progress?.("透かしを測定中");
-  const start = await timingStart(best.source, signal);
-  const analysis = await measureLeak({
-    source: best.source,
-    leak,
-    original: best.signal,
-    start,
-    progress,
-    signal,
-  });
-  if (!analysis || analysis.pieces.length === 0) {
+  // Every place measured counts: the chance of a wrong match is over all
+  // of their candidates.
+  const total = tried.reduce(
+    (s, t) =>
+      s + t.scored.viewerCandidates.length + t.scored.playbackCandidates.length,
+    0,
+  );
+  // The place: the one whose mark names someone best, if any names anyone
+  // at all; else the one the sound or picture found best.
+  const byMark = [...tried].sort((a, b) => a.scored.best - b.scored.best)[0];
+  const named = falseMatchBound(byMark.scored.best, total) <= HINT_P;
+  const ranked = [...tried].sort(
+    (a, b) =>
+      Number(placedSurely(b)) - Number(placedSurely(a)) ||
+      Number(pictureFits(b.analysis)) - Number(pictureFits(a.analysis)) ||
+      biggestPart(b.option) - biggestPart(a.option) ||
+      b.option.meanZ - a.option.meanZ,
+  );
+  let chosen = named ? byMark : ranked[0];
+
+  // Measure the whole leak there (screening saw its first minute).
+  const covered = leak.frames.filter(
+    (f) => storedTimeOf(chosen.option.windows, f.time) !== null,
+  );
+  const coveredSeconds =
+    covered.length > 0 ? covered.at(-1)!.time - covered[0].time : 0;
+  if (coveredSeconds > SCREEN_SECONDS) {
+    const full = await measureLeak({
+      source: chosen.option.source,
+      leak,
+      windows: chosen.option.windows,
+      start: chosen.start,
+      warp: { warp: chosen.analysis.warp, cost: chosen.analysis.warpCost },
+      progress,
+      signal,
+    });
+    if (full) chosen = { ...chosen, analysis: full, screened: false };
+  }
+  const { option, analysis, start } = chosen;
+  const best = option.video;
+
+  if (analysis.pieces.length === 0) {
     notes.push(
       "動画は分かりましたが、透かしを測れるフレームがありませんでした",
     );
-    // The video is known; where in it was never measured.
-    return {
-      ...empty,
-      video: {
-        id: best.video.id,
-        title: best.video.title,
-        from: null,
-        to: null,
-        leakFrom: null,
-        leakTo: null,
-        alignment: { corr: best.corr, z: best.z },
-        clips: [],
-      },
-      frames: analysis?.frames ?? 0,
-    };
   }
   const clips = await sql<
     {
@@ -359,47 +806,19 @@ export async function analyzeLeak(options: {
     }[]
   >`
     select id, title, clip_start_seconds, clip_end_seconds from videos
-    where source_video_id = ${best.video.id}
+    where source_video_id = ${best.id}
       and clip_start_seconds <= ${analysis.storedTo - start}
       and clip_end_seconds >= ${analysis.storedFrom - start}
     order by clip_start_seconds`;
 
   progress?.("視聴記録と照合中");
-  const key = markKey(master);
-  const signsOf = signsCache((piece) => pieceSigns(key, best.video.id, piece));
-  const { playbacks, served } = await candidatesFor(sql, best.video);
-  const codes = new Map<string, number[]>();
-  const coded = (code: string) => {
-    let c = codes.get(code);
-    if (!c) {
-      c = encodePayload(code);
-      codes.set(code, c);
-    }
-    return c;
-  };
-  const validPlaybacks = playbacks.filter((p) => CODE.test(p.code));
-  const playbackCandidates: Candidate[] = validPlaybacks.map((p) => ({
-    key: p.id,
-    codedOf: () => [coded(p.code)],
-  }));
-  const usernames = [...new Set(validPlaybacks.map((p) => p.username))];
-  const viewerCandidates: Candidate[] = usernames.map((username) => {
-    const own = [
-      ...new Set(
-        validPlaybacks
-          .filter((p) => p.username === username)
-          .map((p) => p.code),
-      ),
-    ];
-    const pieces = served.get(username);
-    return {
-      key: username,
-      // The codes logged for that piece; all of theirs where none was.
-      codedOf: (piece) =>
-        [...(pieces?.get(piece) ?? own)].map((code) => coded(code)),
-    };
-  });
-  const total = playbackCandidates.length + viewerCandidates.length;
+  const signsOf = signsCache((piece) => pieceSigns(key, best.id, piece));
+  const {
+    playbacks: validPlaybacks,
+    served,
+    viewerCandidates,
+    playbackCandidates,
+  } = chosen.scored;
   const viewerScores = scoreCandidates(
     analysis.pieces,
     signsOf,
@@ -459,9 +878,54 @@ export async function analyzeLeak(options: {
         : "透かしは強く出ていますが、記録のどの視聴の模様とも合いません",
     );
   }
-  if (total === 0) {
+  if (viewerCandidates.length + playbackCandidates.length === 0) {
     notes.push("この動画の視聴記録がありません（30 日で消えます）");
   }
+
+  // How surely the place is known.
+  const confirmedByMark = verdict === "match";
+  const others = tried.filter((t) => t !== chosen);
+  const lookalike = others.filter(
+    (t) =>
+      pictureFits(t.analysis) &&
+      t.option.support >= option.support * 0.8 &&
+      !sameAs(t.option, option) &&
+      !sameAs(option, t.option),
+  );
+  const sure =
+    confirmedByMark ||
+    (placedSurely({ option, analysis }) && lookalike.length === 0);
+  if (!pictureFits(analysis)) {
+    notes.push(
+      analysis.picture.fit < PICTURE_MIN_FIT
+        ? `${option.by === "sound" ? "音" : "映像の動き"}では「${best.title}」の位置ですが、映像がよく合いません（別の映像に差し替えられた、画質がとても悪いなど）`
+        : "映像の動きはこの時間より少し前後の方が合います。時間合わせが不確かです",
+    );
+  }
+  if (!sure && lookalike.length > 0 && !confirmedByMark) {
+    const names = [
+      ...new Set(lookalike.map((t) => `「${t.option.video.title}」`)),
+    ].join("");
+    notes.push(
+      `同じような映像・音が ${names} にもあり、どれかは透かしでも決まりませんでした`,
+    );
+  } else if (!sure && !confirmedByMark) {
+    notes.push("時間合わせが不確かです（手がかりが少ない部分です）");
+  }
+  if (analysis.picture.frozenSeconds > 0) {
+    notes.push(
+      `止まった画面の部分（約 ${analysis.picture.frozenSeconds} 秒）は測っていません`,
+    );
+  }
+  const otherVideos = tried
+    .filter((t) => t.option.video.id !== best.id && pictureFits(t.analysis))
+    .map((t) => ({
+      id: t.option.video.id,
+      title: t.option.video.title,
+      from: t.analysis.storedFrom - t.start,
+      to: t.analysis.storedTo - t.start,
+    }));
+
   const piecesSeen = new Set(analysis.pieces.map((p) => p.piece));
   const viewers: ScoredViewer[] = viewerScores.slice(0, 5).map((s) => ({
     username: s.key,
@@ -501,17 +965,31 @@ export async function analyzeLeak(options: {
         },
       ];
     });
+  const supported = option.windows.filter((w) => w.supported);
   const [a, b, , d, e, , g, h] = analysis.warp;
   return {
     ...empty,
     video: {
-      id: best.video.id,
-      title: best.video.title,
-      from: analysis.storedFrom - start,
-      to: analysis.storedTo - start,
-      leakFrom: analysis.leakFrom,
-      leakTo: analysis.leakTo,
-      alignment: { corr: best.corr, z: best.z },
+      id: best.id,
+      title: best.title,
+      from: analysis.pieces.length > 0 ? analysis.storedFrom - start : null,
+      to: analysis.pieces.length > 0 ? analysis.storedTo - start : null,
+      leakFrom: analysis.pieces.length > 0 ? analysis.leakFrom : null,
+      leakTo: analysis.pieces.length > 0 ? analysis.leakTo : null,
+      alignment: {
+        corr:
+          supported.reduce((s, w) => s + w.corr, 0) /
+          Math.max(1, supported.length),
+        z: option.meanZ,
+      },
+      placement: {
+        by: option.by,
+        sure,
+        confirmedByMark,
+        pictureFit: analysis.picture.fit,
+        placesTried: tried.length,
+      },
+      lookalikes: otherVideos,
       clips: clips.map((clip) => ({
         id: clip.id,
         title: clip.title,
@@ -544,6 +1022,64 @@ export async function analyzeLeak(options: {
     },
     notes,
   };
+}
+
+/**
+ * A sound placement's offsets to ~20 ms: the 50 Hz sound of the stored
+ * stretch it covers, decoded now, against the leak's.
+ */
+async function refineBySound(
+  option: PlaceOption,
+  sound: LeakSound,
+  signal?: AbortSignal,
+): Promise<void> {
+  const { source } = option;
+  const supported = option.windows.filter((w) => w.supported);
+  if (supported.length === 0) return;
+  const start = await timingStart(source, signal);
+  const starts = pieceStarts(source.segmentSeconds);
+  const pieceAt = (t: number) => {
+    let i = 0;
+    while (i + 1 < starts.length && start + starts[i + 1] <= t) i++;
+    return i;
+  };
+  const from = pieceAt(
+    Math.min(...supported.map((w) => w.leakFrom + w.offset)) - 2,
+  );
+  const to = pieceAt(
+    Math.max(...supported.map((w) => w.leakTo + w.offset)) + 2,
+  );
+  const bands = await storedSound(source, from, to, signal);
+  if (!bands) return;
+  const whole = audioFeatures(bands);
+  for (const w of option.windows) {
+    if (!w.supported) continue;
+    const r = refineOffset(
+      sound.fine,
+      whole,
+      w.offset,
+      w.leakFrom,
+      w.leakTo,
+      0.15,
+    );
+    if (r) w.offset = r.offset;
+  }
+  // A window filling a gap takes its nearest refined neighbour's offset.
+  for (const w of option.windows) {
+    if (w.supported) continue;
+    let nearest: Alignment | null = null;
+    for (const x of supported) {
+      if (
+        !nearest ||
+        Math.abs(x.leakFrom - w.leakFrom) <
+          Math.abs(nearest.leakFrom - w.leakFrom)
+      ) {
+        nearest = x;
+      }
+    }
+    if (nearest && Math.abs(nearest.offset - w.offset) < 1)
+      w.offset = nearest.offset;
+  }
 }
 
 /* ─────────────────────────── the queue ─────────────────────────── */

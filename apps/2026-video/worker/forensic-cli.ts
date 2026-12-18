@@ -20,6 +20,7 @@ import {
   chanceText,
   clock,
   type ForensicResult,
+  placementText,
   rangeText,
   VERDICT_TEXT,
 } from "../lib/forensic-result.ts";
@@ -44,6 +45,13 @@ function report(r: ForensicResult): string {
           : "（部分は測れず）") +
         ` (時間合わせ z=${r.video.alignment.z.toFixed(0)})`,
     );
+    const placed = placementText(r.video.placement);
+    if (placed) lines.push(`  ${placed}`);
+    for (const l of r.video.lookalikes ?? []) {
+      lines.push(
+        `  同じ映像: ${l.title} (${l.id}) ${clock(l.from)}–${clock(l.to)}`,
+      );
+    }
     for (const c of r.video.clips) {
       lines.push(
         `  含む切り出し: ${c.title} (${c.id}) ${clock(c.start)}–${clock(c.end)}`,
