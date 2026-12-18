@@ -24,10 +24,10 @@
     "@kss/shared": "*",
     "drizzle-orm": "^0.45.4",
     "next": "~16.5.1",
-    "postgres": "^3.4.9",
+    "postgres": "^3.4.11",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "sharp": "^0.35.4"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "babel-plugin-react-compiler": "1.0.0",

@@ -22,7 +22,7 @@
   "dependencies": {
     "@kss/db": "*",
     "drizzle-orm": "^0.45.4",
-    "postgres": "^3.4.9",
+    "postgres": "^3.4.11",
     "server-only": "^0.0.1"
   },
   "peerDependencies": {
