@@ -27,6 +27,7 @@ import {
   type Series,
   storedTimeOf,
   type Window,
+  WINDOW_SECONDS,
 } from "../lib/forensic-align.ts";
 import {
   blindDecode,
@@ -274,32 +275,40 @@ const INDEX_BYTES = 256 * 1024 * 1024;
 const seriesBytes = (s: Series | null | undefined) =>
   s ? s.values.reduce((a, v) => a + v.byteLength, 0) : 0;
 
+const indexKey = (source: StoredSource) =>
+  `${source.mediaId}:${source.quality}:${source.segmentSeconds.length}`;
+
+const entryBytes = (e: CachedIndex) =>
+  seriesBytes(e.sound) +
+  seriesBytes(e.picture?.coarse) +
+  seriesBytes(e.picture?.registered);
+
+/** A video's cached features (an empty entry, kept, when none yet). */
 function cachedIndex(source: StoredSource): CachedIndex {
-  const key = `${source.mediaId}:${source.quality}:${source.segmentSeconds.length}`;
-  let entry = indexCache.get(key);
-  if (entry) {
-    // Most recently used last.
-    indexCache.delete(key);
-  } else {
-    entry = {};
-  }
+  const key = indexKey(source);
+  const entry = indexCache.get(key) ?? {};
+  // Most recently used last.
+  indexCache.delete(key);
   indexCache.set(key, entry);
+  return entry;
+}
+
+/**
+ * After features were added to `source`'s entry: drop the least recently
+ * used entries until the cache is within INDEX_BYTES. An entry bigger than
+ * that on its own serves the current check and isn't kept.
+ */
+function trimIndexCache(source: StoredSource): void {
+  const key = indexKey(source);
   let total = 0;
-  for (const e of indexCache.values()) {
-    total +=
-      seriesBytes(e.sound) +
-      seriesBytes(e.picture?.coarse) +
-      seriesBytes(e.picture?.registered);
-  }
+  for (const e of indexCache.values()) total += entryBytes(e);
   for (const [k, e] of indexCache) {
-    if (total <= INDEX_BYTES || e === entry) break;
-    total -=
-      seriesBytes(e.sound) +
-      seriesBytes(e.picture?.coarse) +
-      seriesBytes(e.picture?.registered);
+    if (total <= INDEX_BYTES) break;
+    if (k === key) continue;
+    total -= entryBytes(e);
     indexCache.delete(k);
   }
-  return entry;
+  if (total > INDEX_BYTES) indexCache.delete(key);
 }
 
 /** A place in one video to measure the mark at. */
@@ -316,6 +325,26 @@ type PlaceOption = {
   /** The picture path's warp misfit (lower: the leak is this picture). */
   warpCost?: number;
 };
+
+/** Seconds of the leak that both options place by their own windows. */
+function sharedLeakSeconds(a: PlaceOption, b: PlaceOption): number {
+  let shared = 0;
+  for (const x of a.windows) {
+    if (!x.supported) continue;
+    for (const y of b.windows) {
+      if (!y.supported) continue;
+      shared += Math.max(
+        0,
+        Math.min(x.leakTo, y.leakTo) - Math.max(x.leakFrom, y.leakFrom),
+      );
+    }
+  }
+  return shared;
+}
+
+/** The two place the same part of the leak (at least half a window). */
+const sharesLeak = (a: PlaceOption, b: PlaceOption) =>
+  sharedLeakSeconds(a, b) >= WINDOW_SECONDS / 2;
 
 /**
  * Supported windows of the option's biggest part: a wrong video tends to
@@ -546,7 +575,13 @@ export async function analyzeLeak(options: {
   const screen = async (list: PlaceOption[]) => {
     for (const option of list) {
       if (tried.length >= MAX_TRIED) return;
-      if (tried.some((t) => sameAs(t.option, option))) continue;
+      // The same place again (each covers what the other places); one
+      // that places more of the leak is measured too.
+      if (
+        tried.some((t) => sameAs(t.option, option) && sameAs(option, t.option))
+      ) {
+        continue;
+      }
       if (signal?.aborted) throw new Error("stopped");
       progress?.(`透かしを測定中（候補 ${tried.length + 1}）`);
       let analysis: Analysis | null = null;
@@ -606,6 +641,7 @@ export async function analyzeLeak(options: {
       if (entry.sound === undefined) {
         try {
           entry.sound = await storedSoundIndex(source, signal);
+          trimIndexCache(source);
         } catch (error) {
           markUnreadable(i, error);
           continue;
@@ -648,6 +684,7 @@ export async function analyzeLeak(options: {
       if (!entry.picture) {
         try {
           entry.picture = await storedPictureIndex(source, signal);
+          trimIndexCache(source);
         } catch (error) {
           markUnreadable(i, error);
           continue;
@@ -778,16 +815,22 @@ export async function analyzeLeak(options: {
   const coveredSeconds =
     covered.length > 0 ? covered.at(-1)!.time - covered[0].time : 0;
   if (coveredSeconds > SCREEN_SECONDS) {
-    const full = await measureLeak({
-      source: chosen.option.source,
-      leak,
-      windows: chosen.option.windows,
-      start: chosen.start,
-      warp: { warp: chosen.analysis.warp, cost: chosen.analysis.warpCost },
-      progress,
-      signal,
-    });
-    if (full) chosen = { ...chosen, analysis: full, screened: false };
+    // A failure here keeps the first minute's measurement.
+    try {
+      const full = await measureLeak({
+        source: chosen.option.source,
+        leak,
+        windows: chosen.option.windows,
+        start: chosen.start,
+        warp: { warp: chosen.analysis.warp, cost: chosen.analysis.warpCost },
+        progress,
+        signal,
+      });
+      if (full) chosen = { ...chosen, analysis: full, screened: false };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      markUnreadable(videos.indexOf(chosen.option.video), error);
+    }
   }
   const { option, analysis, start } = chosen;
   const best = option.video;
@@ -819,18 +862,14 @@ export async function analyzeLeak(options: {
     viewerCandidates,
     playbackCandidates,
   } = chosen.scored;
-  const viewerScores = scoreCandidates(
-    analysis.pieces,
-    signsOf,
-    viewerCandidates,
-    total,
-  );
-  const playbackScores = scoreCandidates(
-    analysis.pieces,
-    signsOf,
-    playbackCandidates,
-    total,
-  );
+  // No measured piece: nothing to say about anyone.
+  const measured = analysis.pieces.length > 0;
+  const viewerScores = measured
+    ? scoreCandidates(analysis.pieces, signsOf, viewerCandidates, total)
+    : [];
+  const playbackScores = measured
+    ? scoreCandidates(analysis.pieces, signsOf, playbackCandidates, total)
+    : [];
   const blind = blindDecode(analysis.pieces, signsOf);
   // Only a playback of this video or its clips; codes aren't unique, and
   // two playbacks with the decoded code means it can't be said which.
@@ -885,8 +924,11 @@ export async function analyzeLeak(options: {
   // How surely the place is known.
   const confirmedByMark = verdict === "match";
   const others = tried.filter((t) => t !== chosen);
+  // Another place counts against this one only where it explains the same
+  // part of the leak (a cut-together leak's other part is no rival).
   const lookalike = others.filter(
     (t) =>
+      sharesLeak(t.option, option) &&
       pictureFits(t.analysis) &&
       t.option.support >= option.support * 0.8 &&
       !sameAs(t.option, option) &&
@@ -917,14 +959,22 @@ export async function analyzeLeak(options: {
       `止まった画面の部分（約 ${analysis.picture.frozenSeconds} 秒）は測っていません`,
     );
   }
+  // One row per other video (its earliest place), for the same footage.
   const otherVideos = tried
-    .filter((t) => t.option.video.id !== best.id && pictureFits(t.analysis))
+    .filter(
+      (t) =>
+        t.option.video.id !== best.id &&
+        sharesLeak(t.option, option) &&
+        pictureFits(t.analysis),
+    )
     .map((t) => ({
       id: t.option.video.id,
       title: t.option.video.title,
       from: t.analysis.storedFrom - t.start,
       to: t.analysis.storedTo - t.start,
-    }));
+    }))
+    .sort((a, b) => a.from - b.from)
+    .filter((l, i, all) => all.findIndex((x) => x.id === l.id) === i);
 
   const piecesSeen = new Set(analysis.pieces.map((p) => p.piece));
   const viewers: ScoredViewer[] = viewerScores.slice(0, 5).map((s) => ({

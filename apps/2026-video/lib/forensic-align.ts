@@ -524,6 +524,13 @@ function energyOf(s: Series, from: number, to: number): number {
  * `whole` at sample shift `shift` (leak i ↔ whole i + shift): Σ a·b /
  * √(Σa² Σb²) over the samples both have. 0 where either side is silent.
  */
+/** Share of a stretch that must lie inside a video to be compared there. */
+const MIN_OVERLAP = 0.6;
+
+/**
+ * Normalised correlation of leak samples from..to against `whole` at
+ * `shift`; NaN when less than MIN_OVERLAP of them fall inside it.
+ */
 export function corrAt(
   leak: Series,
   whole: Series,
@@ -532,6 +539,10 @@ export function corrAt(
   to: number,
 ): number {
   const b = seriesLength(whole);
+  // As in searchWindows: a shift must keep MIN_OVERLAP of the stretch
+  // inside the video, else a few samples at its edge could fit by chance.
+  const inside = Math.min(to, b - shift) - Math.max(from, -shift);
+  if (inside < Math.ceil((to - from) * MIN_OVERLAP)) return NaN;
   let ab = 0;
   let aa = 0;
   let bb = 0;
@@ -611,7 +622,7 @@ export function searchWindows(
         }
       }
       fft(accRe, accIm, true);
-      const need = Math.ceil(len * 0.6);
+      const need = Math.ceil(len * MIN_OVERLAP);
       const found: { shift: number; corr: number }[] = [];
       const stride = Math.max(1, Math.floor((nv + len) / SPREAD_SAMPLE));
       let counter = 0;
@@ -737,6 +748,13 @@ export function hypothesesFrom(
         curve < 0
           ? Math.max(-0.5, Math.min(0.5, (before - after) / (2 * curve)))
           : 0;
+      if (!Number.isFinite(best.corr)) {
+        // The window isn't inside the video at this offset.
+        corr.push(0);
+        z.push(zOf(k, 0));
+        offsets.push(c.offset);
+        continue;
+      }
       corr.push(best.corr);
       z.push(zOf(k, best.corr));
       offsets.push(
@@ -779,6 +797,8 @@ export type Alternative = {
   meanZ: number;
   /** The offset of the part it stands in for. */
   of: number;
+  /** That part's windows (their leakFrom, seconds). */
+  part: number[];
 };
 
 /** Hypotheses as close as this share of the best's z are alternatives. */
@@ -952,6 +972,7 @@ export function placeLeak(
           offset: g.offset,
           meanZ: m,
           of: h.offset,
+          part: mine.map((k) => secondsOf(windows[k].from)),
         });
       }
     }
@@ -983,7 +1004,9 @@ export function alternativePlacement(
     video: alternative.video,
     // Only the part it stands in for.
     windows: placement.windows
-      .filter((w) => Math.abs(w.offset - alternative.of) < 1)
+      .filter((w) =>
+        alternative.part.some((from) => Math.abs(from - w.leakFrom) < 1e-6),
+      )
       .map((w) => {
         const k = windows.findIndex(
           (x) => Math.abs(secondsOf(x.from) - w.leakFrom) < 1e-9,

@@ -686,10 +686,12 @@ export async function readLeakSound(
   signal?: AbortSignal,
 ): Promise<LeakSound | null> {
   if (!info.hasAudio) return null;
-  const starts = await streamStarts(file, signal);
-  if (starts.audio === null) return null;
+  // The sound is optional: anything wrong with it leaves the picture.
+  let starts: Awaited<ReturnType<typeof streamStarts>>;
   let pcm: Float32Array;
   try {
+    starts = await streamStarts(file, signal);
+    if (starts.audio === null) return null;
     pcm = await decodePcm({
       inputArgs: ["-t", String(MAX_ANALYSIS_SECONDS), "-i", file],
       map: "0:a:0",
@@ -1041,31 +1043,34 @@ export async function measureLeak(options: {
   const originalGray = (f: Frame) => blur(grayOf(f, ow, oh), 1);
 
   // The picture check.
-  const fits: number[] = [];
-  const margins: number[] = [];
+  // Per moment tried (the placed one, 0, and the near shifts): robust R²
+  // and how much better than ±1.5–3 s away; the chosen shift's are kept.
+  const fits = new Map<number, number[]>();
+  const margins = new Map<number, number[]>();
   const near = new Map<number, number[]>();
+  const add = (map: Map<number, number[]>, s: number, value: number) => {
+    const list = map.get(s) ?? [];
+    list.push(value);
+    map.set(s, list);
+  };
   for (const [c, x] of checks.entries()) {
     const i = nominal.indexOf(x);
     const original = byKey.get(`m${i}`);
     if (!original) continue;
     const l = leakGray(x.f);
-    const q0 = fitQuality(originalGray(original), l, warp);
-    if (!q0) continue;
-    fits.push(q0.robust);
     let far = -Infinity;
     for (const s of FAR_SHIFTS) {
       const o = byKey.get(`c${c}:${s}`);
       const q = o ? fitQuality(originalGray(o), l, warp) : null;
       if (q) far = Math.max(far, q.plain);
     }
-    if (Number.isFinite(far)) margins.push(q0.plain - far);
     for (const s of [0, ...NEAR_SHIFTS]) {
       const o = s === 0 ? original : byKey.get(`c${c}:${s}`);
       const q = o ? fitQuality(originalGray(o), l, warp) : null;
       if (!q) continue;
-      const list = near.get(s) ?? [];
-      list.push(q.plain);
-      near.set(s, list);
+      add(near, s, q.plain);
+      add(fits, s, q.robust);
+      if (Number.isFinite(far)) add(margins, s, q.plain - far);
     }
   }
   // Does the leak's picture move at all (mean change between frames)?
@@ -1081,7 +1086,6 @@ export async function measureLeak(options: {
     motion.push(s / da.length);
   }
   const moving = median(motion) > 1;
-  const margin = margins.length ? median(margins) : 0;
   // A steady lag between sound and picture: the nearby moment the picture
   // fits best, when clearly better than the placed one.
   let shift = 0;
@@ -1155,7 +1159,10 @@ export async function measureLeak(options: {
     const o = median(c.original);
     if (o > 1.5 && median(c.leak) < 0.25 * o) frozen.add(k);
   }
-  pairs = pairs.filter((p) => !frozen.has(bucket(p.leak.time)));
+  const kept = pairs.filter((p) => !frozen.has(bucket(p.leak.time)));
+  // The leak time left out: its frames, each standing for 1/MEASURE_RATE s.
+  const frozenSeconds = Math.round((pairs.length - kept.length) / MEASURE_RATE);
+  pairs = kept;
   if (pairs.length === 0) return null;
 
   progress?.("透かしを測定中");
@@ -1198,11 +1205,12 @@ export async function measureLeak(options: {
     warp,
     warpCost: cost,
     picture: {
-      fit: fits.length ? median(fits) : 0,
-      margin,
+      // At the moments the mark is measured at (the shift taken).
+      fit: fits.get(shift)?.length ? median(fits.get(shift)!) : 0,
+      margin: margins.get(shift)?.length ? median(margins.get(shift)!) : 0,
       moving,
       shift,
-      frozenSeconds: frozen.size * 10,
+      frozenSeconds,
     },
     frames: measures.length,
     pieces,

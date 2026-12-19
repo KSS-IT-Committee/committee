@@ -7,6 +7,7 @@ import {
   audioFeatures,
   coarseVisualFeatures,
   coarseVisualRows,
+  corrAt,
   downsample,
   findPlacements,
   refineOffset,
@@ -133,6 +134,25 @@ describe("shrinkGray", () => {
   });
 });
 
+describe("corrAt", () => {
+  it("compares a stretch only where most of it is inside the video", () => {
+    const series = (values: number[]): Series => ({
+      rate: 10,
+      start: 0,
+      values: [Float32Array.from(values)],
+    });
+    const leak = series(Array.from({ length: 10 }, (_, i) => Math.sin(i)));
+    const video = series(
+      Array.from({ length: 30 }, (_, i) => Math.sin(i - 20)),
+    );
+    expect(corrAt(leak, video, 20, 0, 10)).toBeCloseTo(1, 5);
+    // 7 of 10 samples inside: compared; 3 of 10 (one end): not.
+    expect(Number.isNaN(corrAt(leak, video, 23, 0, 10))).toBe(false);
+    expect(Number.isNaN(corrAt(leak, video, 27, 0, 10))).toBe(true);
+    expect(Number.isNaN(corrAt(leak, video, -7, 0, 10))).toBe(true);
+  });
+});
+
 describe("placing by sound", () => {
   const a = music(180);
   const b = music(240);
@@ -203,6 +223,8 @@ describe("placing by sound", () => {
     // Video 0 stands in for the first part only.
     const other = p.alternatives.find((x) => x.video === 0)!;
     expect(other.of).toBeCloseTo(10, 0);
+    // It names the first part's own windows.
+    expect(Math.max(...other.part)).toBeLessThan(30);
     const alt = alternativePlacement(
       coarseSound(leak),
       windows,
