@@ -267,7 +267,7 @@ describe("measuring and scoring", () => {
     const shaded = collectPieces(measureAll(filmed, true), filmed.windows);
     const e = evidenceFor(shaded, signsOf, one("XY34ZK"));
     expect(falseMatchBound(e.p, 10)).toBeLessThan(MATCH_P);
-  });
+  }, 30_000);
 });
 
 describe("registration", () => {

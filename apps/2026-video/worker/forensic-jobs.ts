@@ -375,7 +375,11 @@ type Scored = {
 
 /** Seconds of the leak each place is screened on before one is chosen. */
 const SCREEN_SECONDS = 60;
-/** Places measured at most per check. */
+/**
+ * Places measured at most by each search (sound, then picture), so the
+ * sound's places can't use up the picture's turn when the sound is
+ * inconclusive (another soundtrack, a song played twice).
+ */
 const MAX_TRIED = 6;
 /** A place counts as clearly found with this much support. */
 const STRONG_Z = 8;
@@ -561,8 +565,9 @@ export async function analyzeLeak(options: {
       });
   /** Measure each new place (on the leak's first minute) and score it. */
   const screen = async (list: PlaceOption[]) => {
+    const limit = tried.length + MAX_TRIED;
     for (const option of list) {
-      if (tried.length >= MAX_TRIED) return;
+      if (tried.length >= limit) return;
       // The same place again (each covers what the other places); one
       // that places more of the leak is measured too.
       if (

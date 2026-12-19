@@ -663,8 +663,9 @@ sound, decrypted in memory:
      kept as **lookalikes**: the same footage in another video (a
      run-through and the song's own video, a clip's source) or a repeated
      chorus. Sound offsets are refined to 20 ms on the 50 Hz features.
-   - **Choosing.** Up to 6 places (sound's and its lookalikes first, then
-     the picture's, ranked by their longest stretch and the warp's fit)
+   - **Choosing.** Up to 6 places from the sound (its lookalikes
+     included) and, when those settle nothing, up to 6 more from the
+     picture (ranked by their longest stretch and the warp's fit)
      are measured on the leak's first minute (steps 2–4) and scored
      against their candidates. The mark decides when it can: the right
      (video, time) is the one where some logged viewer's code fits far
@@ -776,7 +777,8 @@ indexing the library once (decoding its sound, or every video's smallest
 size at 10 Hz for the picture), so it grows with the library's length
 (roughly 1–2 s per minute of video for the sound, 2–3 s for the picture, at 2 CPUs) until the cache
 holds it; with the cache warm, 60 s leaks took 40–80 s and 2-minute ones
-2–3 min (most of it measuring up to 6 places). Each place tried costs
+2–3 min (most of it measuring up to 6 places; up to 12 when the sound settles
+nothing and the picture's places are measured too). Each place tried costs
 ~10–20 s.
 
 The code decoded without candidates matched on every full-length
