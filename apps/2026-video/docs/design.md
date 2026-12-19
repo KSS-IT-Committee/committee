@@ -624,19 +624,78 @@ split → copy shrunk to 32×18 (area: each cell's mean luma), 16-bit
   piece is made once more without it, logged, and not cached (the next
   request tries again).
 
-**Detecting.** The worker (or the CLI) decodes the leak twice with ffmpeg
-(64×36 at 10 Hz for timing, 256 wide at 5 Hz for measuring; only the first
-**15 minutes**) and each candidate video's smallest stored size, decrypted
-in memory:
+**Detecting.** The worker (or the CLI) decodes the leak once with ffmpeg
+(256 wide at 10 Hz, only the first **15 minutes**; every frame is also
+shrunk to 96×54 for placing, every other one kept for measuring) and its
+sound (mono 8 kHz), and each candidate video's smallest stored size and
+sound, decrypted in memory:
 
-1. _Which video and where:_ 4×4 block means of the central 70% of each tiny
-   frame, detrended (minus a 2 s running mean), cross-correlated (FFT)
-   against every ready video; the best must stand out (robust z ≥ 8). Then
-   10 s windows are placed ±3 s around their neighbour (sub-frame by a
-   parabola); a still window keeps its neighbour's shift; a badly fitting
-   one is searched in the whole video (cut-together leaks). Frames placed
-   outside the stored video (a leak running on past the matched part) are
-   left out.
+1. _Which video and where_ (`lib/forensic-align.ts`, pure and unit-tested).
+   The old placement (4×4 brightness over the whole leak, best z per
+   video) put real screen recordings of a fixed-camera rehearsal at the
+   wrong video and minute: a still room looks the same at every moment.
+   Now:
+   - **Sound first.** 16 log-spaced bands (150–3800 Hz, FFT 512, 50 Hz)
+     of each video's and the leak's sound, each band's changes at unit
+     spread over ±1 s (so volume, a phone's room echo and its narrow band,
+     resampling and re-encoding don't matter), 10 Hz for searching.
+   - **The picture's movement**, when there is no sound, it is silent, or
+     the sound doesn't settle it (another soundtrack, music played twice):
+     coarse features per 0.1 s (4×4 brightness, 3×3 and overall movement =
+     mean |change| since 0.1 s before, log, each standardised over ±2 s, so
+     a still background counts for nothing and the performers' movement
+     carries it), the leak read in three framings (all of it, the centred
+     80% and 62%: a player in a window, a filmed screen). The best videos
+     (≤ 6) then each get the leak's geometry fitted (step 2 below, at that
+     place) and are searched again on a 6×4 grid over **the video's own
+     picture** (brightness and movement, the leak warped onto it): a
+     tenth of a second, and a video whose picture this isn't fits nowhere
+     in one stretch.
+   - **Search:** 10 s windows of the leak, normalised cross-correlation
+     (FFT) against every video, peaks per window as a robust z. A
+     hypothesis (video, offset) is supported by a window at z ≥ 6 and
+     ≥ 60% of that window's best; greedily the hypothesis most windows
+     support, then the one most of the rest support, … (≤ 4 parts: a
+     cut-together leak; a later part stays in a video already chosen when
+     that video has it about as well); still/quiet windows between or
+     next to two of one hypothesis take it. A single window needs z ≥ 12.
+     Hypotheses as good on the same windows (≥ 80% of their mean z) are
+     kept as **lookalikes**: the same footage in another video (a
+     run-through and the song's own video, a clip's source) or a repeated
+     chorus. Sound offsets are refined to 20 ms on the 50 Hz features.
+   - **Choosing.** Up to 6 places from the sound (its lookalikes
+     included) and, when those settle nothing, up to 6 more from the
+     picture (ranked by their longest stretch and the warp's fit)
+     are measured on the leak's first minute (steps 2–4) and scored
+     against their candidates. The mark decides when it can: the right
+     (video, time) is the one where some logged viewer's code fits far
+     better than chance; at a wrong place the signs are random (another
+     video or piece has other secret signs). The false-match bound counts
+     every candidate of every place tried, so trying several places
+     can't make a match out of chance. Without a match, the place the
+     sound placed clearly, or whose movement placed ≥ 30 s in one stretch,
+     and where the picture fits (below) is taken; the chosen place is then
+     measured over the whole leak.
+   - **Picture check** at the place: the leak's frames must be the
+     original's at those moments (median robust R² ≥ 0.45), and a moving
+     picture must fit them better than ±1.5 s / ±3 s away (margin ≥
+     0.0005: right places measured +0.0008 on a nearly still stage,
+     +0.02 filmed, +0.13–0.4 with lots of movement; a filmed gym leak at
+     wrong places −0.002 to −0.008). A constant shift of ±0.2/0.4 s is
+     taken when the picture prefers it (sound and picture recorded
+     apart). 10 s stretches where the leak stands still while the
+     original moves (a frozen frame padded in) are not measured.
+   - **Confidence** (`video.placement`, shown on /admin/forensic and by
+     the CLI): found by sound or by the picture's movement; _sure_ when the
+     mark confirms it, or when it was placed clearly, the picture fits and
+     no lookalike fits as well. Otherwise the result still names the best
+     place but says it is unsure and why (another video has the same
+     footage and the mark didn't decide; the picture doesn't fit; few
+     clues), and lists the lookalikes.
+   - Per-video features are cached in the worker (≤ 256 MB, ~3.6 kB per
+     second of video, so ~19 h of video; `VIDEO_FORENSIC_INDEX_BYTES` lowers
+     it, for tests) and rebuilt after a restart. A check keeps what it uses
+     even if the cache drops it meanwhile.
 2. _Where the picture is in the frame:_ a homography (8 parameters), from a
    coarse grid of sizes (1, 1.12, 0.9 … 0.6) and shifts (±8%), refined by
    Levenberg–Marquardt on 16 pairs of 25-frame averages at blur 4 → 2 → 1.
@@ -683,11 +742,63 @@ pieces; 7 candidates; CLI in the worker image):
 | unmarked copy                                                 | none                                                               | 1                     | –              |
 | bob's copy, scored against alice                              | not alice                                                          | 1                     | –              |
 
+**Placing measured** (real footage: an OBS recording of a fixed-camera band
+rehearsal and a 20-minute gym dance rehearsal; library of 9 converted videos
+= 60 min: the band, its second half, its first 35 s, the gym's two halves,
+a 22-minute run-through with the band in the middle and a clip of it, three
+synthetic; pieces from the real piece code with the production app image's
+ffmpeg 9.1; four viewers; every leak with its sound, muted, and with the
+sound replaced by other music):
+
+| Leak (true place)                                                 | With sound                                                           | Muted                                      | Other music                               | Bound (sound / muted) |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------ | ----------------------------------------- | --------------------- |
+| alice, OBS-like 90% + bar, 60 fps, 1:55 (band 0:00)               | band 0:00, sure, match alice                                         | same                                       | same                                      | 2 × 10⁻⁴¹ / 8 × 10⁻⁴² |
+| alice, 65% in a browser window, 60 s (band 0:20)                  | band 0:20, match                                                     | band 0:20 (−0.1 s), match                  | same as muted                             | 4 × 10⁻³⁴ / 2 × 10⁻³⁴ |
+| alice, 480p CRF 30, 60 s (band 0:40)                              | band 0:40, match                                                     | band 0:40 (−0.2 s), match                  | same as muted                             | 10⁻¹⁶ / 2 × 10⁻¹⁷     |
+| alice, two parts cut together (band 0:10 + 1:10)                  | both parts, match                                                    | both parts, match                          | both parts, match                         | 3 × 10⁻³² / 6 × 10⁻³³ |
+| bob, run-through 5:02 (also in band, band's first 35 s)           | run-through 5:02, match bob                                          | same                                       | same                                      | 2 × 10⁻¹⁹ / 2 × 10⁻¹⁹ |
+| bob, a clip of the run-through (5:10)                             | run-through 5:10, match bob                                          | same                                       | same                                      | 7 × 10⁻²⁰ / 5 × 10⁻²⁰ |
+| carol, gym cropped 10% (gym 1:20)                                 | gym 1:20, match                                                      | same                                       | same                                      | 4 × 10⁻³⁶ / 2 × 10⁻³⁵ |
+| carol, gym filmed (keystone, blur, noise, echo; 2:20)             | gym 2:20, match                                                      | same                                       | same (also with gym sound from elsewhere) | 9 × 10⁻⁷ / 5 × 10⁻⁷   |
+| dave, band 0:30, 60 s                                             | band 0:30, match dave, alice 1                                       | same                                       | same                                      | 6 × 10⁻³⁸ / 4 × 10⁻³⁸ |
+| alice, synthetic (repetitive tones; 0:40)                         | by the picture, match                                                | same                                       | same                                      | 10⁻¹⁹ / 2 × 10⁻²⁰     |
+| unmarked copy (band 0:30)                                         | band 0:30, unsure (also in the run-through), none                    | run-through 5:30, unsure (also band), none | –                                         | 1                     |
+| the user's OBS recordings (1:55, 0–35 s), not marked for this key | band 0:00 / band's first 35 s, unsure (same footage elsewhere), none | run-through 5:00 / band 0:00, unsure, none | –                                         | 1                     |
+| 8 s / 3 s excerpt                                                 | possible alice (10⁻³) / not placed                                   | not placed                                 | –                                         |                       |
+| 20 s of one frozen frame                                          | –                                                                    | a wrong time, unsure, none                 | –                                         | 0.13                  |
+
+Footage needed for a match: 8–20 s. Before this change the first row's
+real counterpart was placed 16 minutes into the run-through at 65% scale.
+
+Time and memory (2 CPUs, `taskset`, nothing cached, the 60-minute library):
+a 2-minute 1080p60 leak takes **1:52 with sound** and **4:00 muted**; the
+worker process peaks at ~480 MB (ffmpeg children ~100 MB each). Most of it is
+indexing the library once (decoding its sound, or every video's smallest
+size at 10 Hz for the picture), so it grows with the library's length
+(roughly 1–2 s per minute of video for the sound, 2–3 s for the picture, at 2 CPUs) until the cache
+holds it; with the cache warm, 60 s leaks took 40–80 s and 2-minute ones
+2–3 min (most of it measuring up to 6 places; up to 12 when the sound settles
+nothing and the picture's places are measured too). Each place tried costs
+~10–20 s.
+
 The code decoded without candidates matched on every full-length
 screen-recorded leak. A check takes ~30 s for this 80 s leak (2 threads,
 `nice 15`), plus ~2 s per other ready video when the video isn't given.
 
 **Limits.**
+
+- Placing without sound needs moving people: ≥ ~10 s of footage (one 10 s
+  window; an 8 s muted excerpt isn't placed), and a leak that is all one
+  frozen frame can't be placed (it is shown as unsure, never as a match).
+  Muted placements are ~0.1–0.3 s off (the mark doesn't mind; the sound's
+  are within 20 ms).
+- Identical footage in several videos (a run-through and the song's own
+  video): only the mark decides which; an unmarked copy is shown as unsure
+  with the other videos listed.
+- Placement on a nearly still stage leans on few moving pixels: the picture
+  check's margin there is ~0.001 (wrong places measured below 0).
+- A worker restart empties the feature cache: the first check after it
+  indexes the whole library again (minutes per hour of video).
 
 - Viewing logs are kept 30 days; after that nobody is a candidate (the code
   read without candidates is still shown, but no longer maps to anyone).

@@ -15,6 +15,7 @@ import {
   chanceText,
   clock,
   type ForensicResult,
+  placementText,
   rangeText,
   VERDICT_TEXT,
 } from "@/lib/forensic-result";
@@ -148,6 +149,27 @@ function ResultView({ result }: { result: ForensicResult }) {
             `特定できません（${result.videosTried} 本と照合）`
           )}
         </dd>
+        {result.video && placementText(result.video.placement) && (
+          <>
+            <dt className="text-neutral-500">特定の方法</dt>
+            <dd>{placementText(result.video.placement)}</dd>
+          </>
+        )}
+        {result.video && (result.video.lookalikes?.length ?? 0) > 0 && (
+          <>
+            <dt className="text-neutral-500">同じ映像</dt>
+            <dd>
+              {result.video.lookalikes!.map((l) => (
+                <span key={`${l.id}-${l.from}`} className="mr-3">
+                  <Link href={`/admin/videos/${l.id}`} className="underline">
+                    {l.title}
+                  </Link>{" "}
+                  ({clock(l.from)}〜{clock(l.to)})
+                </span>
+              ))}
+            </dd>
+          </>
+        )}
         {result.video && result.video.clips.length > 0 && (
           <>
             <dt className="text-neutral-500">含む切り出し</dt>

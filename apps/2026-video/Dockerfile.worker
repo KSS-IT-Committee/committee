@@ -31,6 +31,7 @@ COPY apps/2026-video/lib/video-crypto.ts apps/2026-video/lib/video-layout.ts \
      apps/2026-video/lib/alert-rules.ts apps/2026-video/lib/clip.ts \
      apps/2026-video/lib/play-plan.ts apps/2026-video/lib/play-token.ts \
      apps/2026-video/lib/forensic-mark.ts \
+     apps/2026-video/lib/forensic-align.ts \
      apps/2026-video/lib/forensic-detect.ts \
      apps/2026-video/lib/forensic-result.ts apps/2026-video/lib/format.ts \
      ./lib/
