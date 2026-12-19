@@ -23,11 +23,11 @@ import {
   findPlacements,
   type Hypothesis,
   type Placement,
+  placeSameLeak,
   refineOffset,
   type Series,
   storedTimeOf,
   type Window,
-  WINDOW_SECONDS,
 } from "../lib/forensic-align.ts";
 import {
   blindDecode,
@@ -263,14 +263,19 @@ async function candidatesFor(
  * Features of stored videos kept between checks in this process (by media
  * and size): sound for every check, the picture's only once a check
  * needed them (decoding every frame is the slow part). Oldest dropped
- * past INDEX_BYTES.
+ * past INDEX_BYTES (VIDEO_FORENSIC_INDEX_BYTES may lower it, for tests). A
+ * check keeps its own references to what it uses, so dropping one only
+ * means rebuilding it next time.
  */
 type CachedIndex = {
   sound?: Series | null;
   picture?: { coarse: Series; registered: Series };
 };
 const indexCache = new Map<string, CachedIndex>();
-const INDEX_BYTES = 256 * 1024 * 1024;
+const INDEX_BYTES =
+  Number(process.env.VIDEO_FORENSIC_INDEX_BYTES) > 0
+    ? Number(process.env.VIDEO_FORENSIC_INDEX_BYTES)
+    : 256 * 1024 * 1024;
 
 const seriesBytes = (s: Series | null | undefined) =>
   s ? s.values.reduce((a, v) => a + v.byteLength, 0) : 0;
@@ -326,25 +331,8 @@ type PlaceOption = {
   warpCost?: number;
 };
 
-/** Seconds of the leak that both options place by their own windows. */
-function sharedLeakSeconds(a: PlaceOption, b: PlaceOption): number {
-  let shared = 0;
-  for (const x of a.windows) {
-    if (!x.supported) continue;
-    for (const y of b.windows) {
-      if (!y.supported) continue;
-      shared += Math.max(
-        0,
-        Math.min(x.leakTo, y.leakTo) - Math.max(x.leakFrom, y.leakFrom),
-      );
-    }
-  }
-  return shared;
-}
-
-/** The two place the same part of the leak (at least half a window). */
 const sharesLeak = (a: PlaceOption, b: PlaceOption) =>
-  sharedLeakSeconds(a, b) >= WINDOW_SECONDS / 2;
+  placeSameLeak(a.windows, b.windows);
 
 /**
  * Supported windows of the option's biggest part: a wrong video tends to
@@ -677,6 +665,9 @@ export async function analyzeLeak(options: {
     progress?.("映像の動きで照合中");
     const series: Series[] = [];
     const usable: number[] = [];
+    // This check's own references: the cache may drop one while the next
+    // is built, and the refinement below still needs it.
+    const pictures = new Map<number, NonNullable<CachedIndex["picture"]>>();
     for (const [i, source] of sources.entries()) {
       if (signal?.aborted) throw new Error("stopped");
       progress?.(`映像の動きで照合中（${i + 1}/${sources.length}）`);
@@ -692,6 +683,7 @@ export async function analyzeLeak(options: {
       }
       usable.push(i);
       series.push(entry.picture.coarse);
+      pictures.set(i, entry.picture);
     }
     // Each framing the leak is read in (all of it, or a centred part);
     // their places best first.
@@ -741,8 +733,8 @@ export async function analyzeLeak(options: {
     for (const v of order) {
       if (signal?.aborted) throw new Error("stopped");
       const i = usable[v];
-      const entry = cachedIndex(sources[i]);
-      if (!entry.picture) continue;
+      const picture = pictures.get(i);
+      if (!picture) continue;
       let warp: Awaited<ReturnType<typeof placementWarp>> = null;
       try {
         warp = await placementWarp({
@@ -757,7 +749,7 @@ export async function analyzeLeak(options: {
       }
       if (!warp) continue;
       const registered = leakRegistered(leak, warp.warp);
-      const fine = findPlacements(registered, [entry.picture.registered]);
+      const fine = findPlacements(registered, [picture.registered]);
       refined.push(
         ...optionsFrom(
           fine.placements,

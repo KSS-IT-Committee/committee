@@ -10,6 +10,7 @@ import {
   corrAt,
   downsample,
   findPlacements,
+  placeSameLeak,
   refineOffset,
   registeredFeatures,
   registeredPoints,
@@ -131,6 +132,27 @@ describe("shrinkGray", () => {
     const mean = (a: Uint8Array) => a.reduce((s, v) => s + v, 0) / a.length;
     expect(mean(small)).toBeCloseTo(mean(ramp), 0);
     for (let x = 1; x < 96; x++) expect(small[x]).toBeGreaterThan(small[x - 1]);
+  });
+});
+
+describe("placeSameLeak", () => {
+  const at = (from: number, to: number, supported = true) => ({
+    leakFrom: from,
+    leakTo: to,
+    offset: 0,
+    supported,
+    corr: 0,
+    z: 0,
+  });
+  it("needs shared leak time, half a window or half of a short leak", () => {
+    expect(placeSameLeak([at(0, 10), at(10, 20)], [at(5, 15)])).toBe(true);
+    // A 4 s leak in two videos: all of it shared.
+    expect(placeSameLeak([at(0, 4)], [at(0, 4)])).toBe(true);
+    // Cut-together leak: each video places its own part.
+    expect(placeSameLeak([at(0, 30)], [at(30, 60)])).toBe(false);
+    expect(placeSameLeak([at(0, 30)], [at(28, 60)])).toBe(false);
+    // Only windows that placed it count.
+    expect(placeSameLeak([at(0, 10, false)], [at(0, 10)])).toBe(false);
   });
 });
 

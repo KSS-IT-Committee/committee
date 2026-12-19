@@ -1028,6 +1028,35 @@ export function alternativePlacement(
   return placed;
 }
 
+/** Seconds of the leak that both place by their own (supported) windows. */
+export function sharedLeakSeconds(a: Alignment[], b: Alignment[]): number {
+  let shared = 0;
+  for (const x of a) {
+    if (!x.supported) continue;
+    for (const y of b) {
+      if (!y.supported) continue;
+      shared += Math.max(
+        0,
+        Math.min(x.leakTo, y.leakTo) - Math.max(x.leakFrom, y.leakFrom),
+      );
+    }
+  }
+  return shared;
+}
+
+/**
+ * The two place the same part of the leak: they share half a window, or
+ * (a leak or part shorter than that) half of what the shorter one places.
+ * Parts of the leak placed apart share nothing.
+ */
+export function placeSameLeak(a: Alignment[], b: Alignment[]): boolean {
+  const own = (w: Alignment[]) =>
+    w.reduce((s, x) => s + (x.supported ? x.leakTo - x.leakFrom : 0), 0);
+  const shared = sharedLeakSeconds(a, b);
+  const need = Math.min(WINDOW_SECONDS / 2, Math.min(own(a), own(b)) / 2);
+  return shared > 0 && shared >= need;
+}
+
 /** The stored second of leak second `t`, or null if no window covers it. */
 export function storedTimeOf(windows: Alignment[], t: number): number | null {
   for (const w of windows) {

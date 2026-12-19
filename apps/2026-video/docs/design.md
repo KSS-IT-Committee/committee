@@ -692,7 +692,9 @@ sound, decrypted in memory:
      footage and the mark didn't decide; the picture doesn't fit; few
      clues), and lists the lookalikes.
    - Per-video features are cached in the worker (≤ 256 MB, ~3.6 kB per
-     second of video, so ~19 h of video) and rebuilt after a restart.
+     second of video, so ~19 h of video; `VIDEO_FORENSIC_INDEX_BYTES` lowers
+     it, for tests) and rebuilt after a restart. A check keeps what it uses
+     even if the cache drops it meanwhile.
 2. _Where the picture is in the frame:_ a homography (8 parameters), from a
    coarse grid of sizes (1, 1.12, 0.9 … 0.6) and shifts (±8%), refined by
    Levenberg–Marquardt on 16 pairs of 25-frame averages at blur 4 → 2 → 1.
