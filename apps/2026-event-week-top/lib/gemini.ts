@@ -17,7 +17,7 @@ export function getGemini(): GoogleGenAI {
   if (_client) return _client;
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error("GEMINI_API_KEY is not set");
-  _client = new GoogleGenAI({ apiKey });
+  _client = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
   return _client;
 }
 

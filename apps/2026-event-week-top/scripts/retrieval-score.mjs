@@ -79,7 +79,7 @@ async function embedQuery(ai, text) {
   return normalize(values);
 }
 
-const ai = new GoogleGenAI({ apiKey });
+const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
 const queryVec = await embedQuery(ai, query);
 
 const ranked = index.chunks
