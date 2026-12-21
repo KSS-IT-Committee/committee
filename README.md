@@ -78,6 +78,10 @@ CI は `db/schema.ts` を変えたのにマイグレーションを生成し忘�
 - `.github/workflows/ci.yml` — 変更のあったアプリだけ typecheck / lint / format / test / build。
   パッケージ (`packages/*`) を触るとそれに依存するアプリも対象、ルートの lockfile を触ると全アプリが対象。
   必須チェックは **CI Status**。
+- `ci.yml` / `codeql.yml` / `changelog-check.yml` はマージキュー (`merge_group`) でも走ります。
+  キューが作る一時ブランチ (main + 先に並んでいる PR + その PR) を検証してから main に入ります。
+  必須チェックにするワークフローには `merge_group` が必要です (無いとキューが止まります)。
+  イメージを push する `preview-image.yml` はキューでは走らせません。
 - `.github/workflows/preview-image.yml` — アプリごとに
   `ghcr.io/kss-it-committee/committee/<app>/preview` を作成 (`sha-<7桁>` / `main` / `pr-<N>`)。
   main では触っていないアプリも `sha-<7桁>` を付け直すので、サーバー
