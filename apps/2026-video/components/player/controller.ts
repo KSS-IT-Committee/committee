@@ -1,5 +1,11 @@
 import { BLOCKED_TEXT } from "@/lib/alert-rules";
 import {
+  aheadAfterDrop,
+  heldAt,
+  pickMediaSource,
+  unsupportedText,
+} from "@/lib/media-source";
+import {
   BUFFER_AHEAD_SECONDS,
   FAST_BELOW_SECONDS,
   pieceAt,
@@ -14,7 +20,8 @@ import type { FromWorker, PlayInfo, RenditionInfo, ToWorker } from "./protocol";
  * switches sizes on request and drops what is long behind. Each piece is a
  * self-contained fMP4 (init + one fragment) that already carries its place
  * on the stored timeline; `timestampOffset` shifts the whole size so the
- * video starts at 0 (docs/design.md, "Watching").
+ * video starts at 0 (docs/design.md, "Watching"). iPhones get the same
+ * through `ManagedMediaSource` (lib/media-source.ts).
  */
 
 const BEAT_MS = 15_000;
@@ -53,10 +60,15 @@ const START_TEXT: Record<string, string> = {
 export class PlayerController {
   private readonly worker: Worker;
   private media: MediaSource | null = null;
+  /** The system may drop buffered data by itself (iPhone). */
+  private managed = false;
+  /** How much to keep buffered ahead; less once the system dropped some. */
+  private goal = BUFFER_AHEAD_SECONDS;
   private buffer: SourceBuffer | null = null;
   private info: PlayInfo | null = null;
   private rendition: RenditionInfo | null = null;
-  private readonly have = new Set<number>();
+  /** Pieces in the buffer, and how far each one reached when it went in. */
+  private readonly have = new Map<number, number>();
   private pending: { id: number; index: number; quality: number } | null = null;
   private nextId = 0;
   private retryMs = 0;
@@ -209,13 +221,16 @@ export class PlayerController {
     this.rendition =
       info.renditions.find((r) => r.quality === info.quality) ??
       info.renditions[0];
-    if (!("MediaSource" in window) || !MediaSource.isTypeSupported(info.mime)) {
-      this.stop(
-        "このブラウザでは再生できません。パソコンかAndroidのChromeまたはFirefoxを使ってください。",
-      );
+    const picked = pickMediaSource(window, info.mime);
+    if (!picked) {
+      this.stop(unsupportedText(navigator.userAgent));
       return;
     }
-    const media = new MediaSource();
+    this.managed = picked.managed;
+    // An iPhone opens a managed source only with AirPlay ruled out: the
+    // other device would need a plain address to fetch the video from.
+    if (picked.managed) this.video.disableRemotePlayback = true;
+    const media = new picked.Source();
     this.media = media;
     media.addEventListener(
       "sourceopen",
@@ -272,6 +287,16 @@ export class PlayerController {
     return 0;
   }
 
+  /** Where a piece just appended ends in the buffer, at most its own end. */
+  private reached(index: number): number {
+    const { starts, seconds } = this.rendition!;
+    const middle = starts[index] + seconds[index] / 2;
+    return Math.min(
+      starts[index] + seconds[index],
+      middle + this.ahead(middle),
+    );
+  }
+
   private isBuffered(t: number): boolean {
     const ranges = this.buffer?.buffered;
     if (!ranges) return false;
@@ -300,18 +325,26 @@ export class PlayerController {
     const t = this.video.currentTime;
     const { starts, seconds } = rendition;
     // The browser may have dropped data on its own: forget pieces whose
-    // middle is no longer buffered.
-    for (const index of this.have) {
-      if (!this.isBuffered(starts[index] + seconds[index] / 2)) {
+    // middle or end is no longer buffered (half a piece would leave a hole
+    // the player can't get past).
+    let dropped = false;
+    for (const [index, end] of this.have) {
+      if (
+        !heldAt(starts[index], seconds[index], end).every((at) =>
+          this.isBuffered(at),
+        )
+      ) {
         this.have.delete(index);
+        if (starts[index] > t) dropped = true;
       }
     }
+    if (dropped && this.managed) this.goal = aheadAfterDrop(this.goal);
     const ahead = this.ahead(t);
-    if (ahead >= BUFFER_AHEAD_SECONDS) return;
+    if (ahead >= this.goal) return;
     // A little before t: a piece boundary may sit a few frames off.
     const from = pieceAt(starts, Math.max(0, t - 0.25));
     for (let index = from; index < starts.length; index++) {
-      if (starts[index] > t + BUFFER_AHEAD_SECONDS) break;
+      if (starts[index] > t + this.goal) break;
       if (this.have.has(index)) continue;
       this.pending = { id: ++this.nextId, index, quality: rendition.quality };
       this.send({
@@ -347,21 +380,23 @@ export class PlayerController {
     const pending = this.pending;
     if (!pending || pending.id !== id) return; // stale: size changed
     this.pending = null;
-    this.retryMs = 0;
     this.appending = true;
+    let failed = false;
     try {
       // Dropped if the size changed meanwhile (append checks again after
       // waiting for the buffer).
       if (await this.append(data, pending.quality)) {
-        this.have.add(pending.index);
+        this.have.set(pending.index, this.reached(pending.index));
         this.trimBehind();
       }
+      this.retryMs = 0;
     } catch {
-      // Dropped; pump asks again.
+      failed = true; // No room for it, say. Asked for again in a while.
     } finally {
       this.appending = false;
     }
-    this.pump();
+    if (failed) this.retryLater();
+    else this.pump();
   }
 
   private onPieceFailed(id: number, status: number, reason: string): void {
@@ -388,7 +423,13 @@ export class PlayerController {
         return;
       }
     }
-    // Busy, rate-limited or a network hiccup: back off and try again.
+    // Busy, rate-limited or a network hiccup.
+    this.retryLater();
+  }
+
+  /** Back off, then ask again. */
+  private retryLater(): void {
+    if (this.stopped || this.retryTimer) return;
     this.retryMs = Math.min(
       RETRY_MAX_MS,
       this.retryMs ? this.retryMs * 2 : 1000,
@@ -473,7 +514,7 @@ export class PlayerController {
     const cut = t - KEEP_BEHIND_SECONDS;
     if (buffer.buffered.start(0) < cut - KEEP_BEHIND_SECONDS) {
       buffer.remove(0, cut);
-      for (const index of this.have) {
+      for (const index of this.have.keys()) {
         if (rendition.starts[index] + rendition.seconds[index] <= cut) {
           this.have.delete(index);
         }
