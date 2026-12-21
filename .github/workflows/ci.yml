@@ -1,15 +1,19 @@
 name: CI
 
-# One workflow for the whole monorepo. `changes` works out which apps a push
-# or PR touches (scripts/affected-apps.mjs); only those apps are checked, and
-# a change to a shared path (a package an app depends on, the root lockfile,
-# ...) checks those apps too.
+# One workflow for the whole monorepo. `changes` works out which apps a push,
+# PR or merge queue entry touches (scripts/affected-apps.mjs); only those apps
+# are checked, and a change to a shared path (a package an app depends on, the
+# root lockfile, ...) checks those apps too.
 # Branch protection should require the single "CI Status" job.
 
 on:
   pull_request:
     branches: ["main"]
     types: [opened, synchronize, reopened]
+  # Merge queue: the same checks run once more on the queue's temporary branch
+  # (main + the entries ahead in the queue + this PR) before it lands on main.
+  # A required check that does not run here would stall the queue.
+  merge_group:
   push:
     branches: ["main"]
   workflow_dispatch:
@@ -46,9 +50,15 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           if [[ "$EVENT" == "pull_request" ]]; then
             node scripts/affected-apps.mjs --github --base "$PR_BASE" --head HEAD
+          elif [[ "$EVENT" == "merge_group" && -n "$QUEUE_BASE" ]] \
+               && git cat-file -e "${QUEUE_BASE}^{commit}" 2>/dev/null; then
+            # The commit this queue entry sits on: main, or the entry ahead of
+            # it (which has its own run), so the diff is this entry's changes.
+            node scripts/affected-apps.mjs --github --base "$QUEUE_BASE" --head HEAD
           elif [[ "$EVENT" == "push" && -n "$PUSH_BEFORE" && ! "$PUSH_BEFORE" =~ ^0+$ ]] \
                && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
             node scripts/affected-apps.mjs --github --base "$PUSH_BEFORE" --head HEAD
