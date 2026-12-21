@@ -41,3 +41,17 @@ export const MIN_AHEAD_SECONDS = 12;
 export function aheadAfterDrop(ahead: number): number {
   return Math.max(MIN_AHEAD_SECONDS, ahead / 2);
 }
+
+/**
+ * The moments that must be buffered for a piece to still be whole: its middle
+ * and just before where it `reached` when it went in. Never before the
+ * middle, so a very short piece isn't judged by the one before it.
+ */
+export function heldAt(
+  start: number,
+  seconds: number,
+  reached: number,
+): [number, number] {
+  const middle = start + seconds / 2;
+  return [middle, Math.max(middle, reached - 0.1)];
+}

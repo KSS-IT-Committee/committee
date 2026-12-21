@@ -1,6 +1,7 @@
 import { BLOCKED_TEXT } from "@/lib/alert-rules";
 import {
   aheadAfterDrop,
+  heldAt,
   pickMediaSource,
   unsupportedText,
 } from "@/lib/media-source";
@@ -329,8 +330,9 @@ export class PlayerController {
     let dropped = false;
     for (const [index, end] of this.have) {
       if (
-        !this.isBuffered(starts[index] + seconds[index] / 2) ||
-        !this.isBuffered(end - 0.1)
+        !heldAt(starts[index], seconds[index], end).every((at) =>
+          this.isBuffered(at),
+        )
       ) {
         this.have.delete(index);
         if (starts[index] > t) dropped = true;

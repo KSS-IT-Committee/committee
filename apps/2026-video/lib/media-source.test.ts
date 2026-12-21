@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   aheadAfterDrop,
+  heldAt,
   MIN_AHEAD_SECONDS,
   pickMediaSource,
   unsupportedText,
@@ -59,5 +60,22 @@ describe("aheadAfterDrop", () => {
     expect(aheadAfterDrop(30)).toBe(15);
     expect(aheadAfterDrop(15)).toBe(MIN_AHEAD_SECONDS);
     expect(aheadAfterDrop(MIN_AHEAD_SECONDS)).toBe(MIN_AHEAD_SECONDS);
+  });
+});
+
+describe("heldAt", () => {
+  it("checks a piece's middle and end", () => {
+    const [middle, end] = heldAt(8, 4, 12);
+    expect(middle).toBe(10);
+    expect(end).toBeCloseTo(11.9);
+  });
+
+  it("stays inside a very short piece", () => {
+    for (const start of [0, 80]) {
+      for (const at of heldAt(start, 0.08, start + 0.08)) {
+        expect(at).toBeGreaterThan(start);
+        expect(at).toBeLessThan(start + 0.08);
+      }
+    }
   });
 });
