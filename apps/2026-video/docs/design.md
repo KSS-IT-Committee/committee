@@ -350,6 +350,24 @@ It keeps 30 s buffered ahead, one request at a time, drops what is more than
 30 s behind, follows seeks, and on a size change clears the buffer and
 refetches from the playhead. Pieces are always appended whole.
 
+**iPhone** (`lib/media-source.ts`). iPhones have no `MediaSource`, only
+Apple's `ManagedMediaSource` (iOS 17.1+, in every iPhone browser): the same
+API, so the same encrypted, watermarked pieces play through the same player.
+Browsers with the ordinary one keep it. What differs:
+
+- The system may drop buffered data whenever it needs the memory. The player
+  notices a piece missing its middle or end and fetches it again; when data
+  it had not reached yet was dropped, it halves how far ahead it buffers (30 s
+  down to 12 s), so it isn't fetched over and over. A piece that doesn't fit
+  is retried with the usual back-off, not at once.
+- The source only opens with remote playback turned off, so there is no
+  AirPlay (that would need a plain address to the video anyway).
+- The system's hints about when to download (`startstreaming` /
+  `endstreaming`) are not followed: they only save battery, and refilling
+  from a low buffer would get the fast encoder's lower quality.
+- Older iPhones are told to update. A plain HLS stream would work there, but
+  it would give up the per-playback encryption.
+
 **Previews and setup.** Playback needs `VIDEO_STORAGE_DIR` and
 `VIDEO_MASTER_KEY`; PR previews get neither, so the player shows why it is
 off (`playbackSetup()` in `lib/playback.ts`) instead of failing.
@@ -865,5 +883,4 @@ again between prunes, so the budget leaves room for that.
 
 ## Not yet
 
-- iPhone support (needs `ManagedMediaSource`, iOS 17.1+) — planned later.
 - Comments on moments in a video.
