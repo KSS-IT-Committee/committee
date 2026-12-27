@@ -2,7 +2,7 @@
 # built-in TypeScript type stripping, no build step. Needs VIDEO_DATABASE_URL,
 # VIDEO_STORAGE_DIR and VIDEO_MASTER_KEY. Build from the REPO ROOT:
 #   docker build -f apps/2026-video/Dockerfile.worker .
-FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS manifests
+FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS manifests
 WORKDIR /repo
 COPY . .
 RUN mkdir /out && find . -path ./node_modules -prune -o \
@@ -11,12 +11,12 @@ RUN mkdir /out && find . -path ./node_modules -prune -o \
 
 # Install from the root lockfile, then keep only what the worker imports:
 # postgres (which has no dependencies of its own).
-FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS deps
+FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS deps
 WORKDIR /repo
 COPY --from=manifests /out/ ./
 RUN npm ci --no-audit --no-fund --omit=dev --ignore-scripts --workspace apps/2026-video
 
-FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
 RUN apk add --no-cache ffmpeg tini && \
     addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 --ingroup nodejs worker
