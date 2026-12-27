@@ -308,7 +308,7 @@ if (!apiKey) {
   process.exit(1);
 }
 
-const ai = new GoogleGenAI({ apiKey });
+const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
 const embedded = await embedAll(ai, chunks);
 writeArtifact(embedded);
 log(`wrote ${embedded.length} chunks to ${OUT_FILE}`);
